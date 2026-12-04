@@ -541,8 +541,51 @@ def main():
             project=reg_proj,
             source_crs=crs_4326,
         )
-        reg_proj.removeAllMapLayers()
+        # 8h. Road layer with fid must NEVER be sampled as contour elevation; Esyukseltiler must be auto-selected
+        road_fid_lyr = QgsVectorLayer("LineString?crs=epsg:32635", "PLN3113_Tire_Yol_Agi_Master", "memory")
+        pr_rf = road_fid_lyr.dataProvider()
+        pr_rf.addAttributes([QgsField("fid", QVariant.Int), QgsField("ad", QVariant.String)])
+        road_fid_lyr.updateFields()
+        f_rf = QgsFeature(road_fid_lyr.fields())
+        f_rf.setGeometry(QgsGeometry.fromPolylineXY([QgsPointXY(500040.0, 4199950.0), QgsPointXY(500040.0, 4200050.0)]))
+        f_rf["fid"] = 3522
+        f_rf["ad"] = "Ataturk Cd"
+        pr_rf.addFeatures([f_rf])
 
+        prof_fid = sample_profile_between_points(
+            QgsPointXY(500000.0, 4200000.0),
+            QgsPointXY(500100.0, 4200000.0),
+            source_mode="contours",
+            contour_layer=road_fid_lyr,
+            contour_elev_field="fid",
+            auto_detect_layers=False,
+            project_crs=crs_32635,
+        )
+        assert all(z == 0.0 for _, z in prof_fid.terrain_points), f"FID was plotted as elevation: {prof_fid.terrain_points[:3]}"
+
+        cnt_real = QgsVectorLayer("LineString?crs=epsg:32635", "Esyukseltiler", "memory")
+        pr_cr = cnt_real.dataProvider()
+        pr_cr.addAttributes([QgsField("fid", QVariant.Int), QgsField("kot", QVariant.Double)])
+        cnt_real.updateFields()
+        f_cr = QgsFeature(cnt_real.fields())
+        f_cr.setGeometry(QgsGeometry.fromPolylineXY([QgsPointXY(500050.0, 4199950.0), QgsPointXY(500050.0, 4200050.0)]))
+        f_cr["fid"] = 1
+        f_cr["kot"] = 145.0
+        pr_cr.addFeatures([f_cr])
+
+        reg_proj.removeAllMapLayers()
+        reg_proj.addMapLayer(road_fid_lyr)
+        dlg._refresh_topography_layers()
+        reg_proj.addMapLayer(cnt_real)
+        dlg._refresh_topography_layers()
+        assert dlg.combo_contour_layer.currentData() == cnt_real.id(), (
+            f"Expected Esyukseltiler to override road layer, got {dlg.combo_contour_layer.currentText()}"
+        )
+        assert dlg.combo_contour_field.currentData() == "kot", (
+            f"Expected 'kot' field, got {dlg.combo_contour_field.currentData()}"
+        )
+
+        reg_proj.removeAllMapLayers()
         plugin.unload()
 
         print("URBAN_CROSS_SECTION_SMOKE_OK")

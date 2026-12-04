@@ -251,7 +251,10 @@ def find_slope_raster_layer() -> Optional[QgsRasterLayer]:
 def find_contour_vector_layer() -> Optional[QgsVectorLayer]:
     """Projedeki eşyükselti eğrileri (münhani / izoips / contour) vektör çizgi katmanını bulur."""
     proj = QgsProject.instance()
-    strong_kw = ("esyukselti", "es_yukselti", "egyukselti", "es_yukseklik", "contour", "izoips", "munhani", "tesviye", "kontur")
+    strong_kw = (
+        "esyukselti", "es_yukselti", "egyukselti", "es_yukseklik", "yukselti",
+        "contour", "izoips", "munhani", "tesviye", "kontur",
+    )
     weak_kw = ("egri", "kot", "yukseklik", "elev")
     exclude_kw = ("yol", "road", "cadde", "sokak", "street", "ulasim", "kesit", "section", "akarsu", "dere", "sinir", "parsel")
 
@@ -263,13 +266,17 @@ def find_contour_vector_layer() -> Optional[QgsVectorLayer]:
         if layer.geometryType() != QgsWkbTypes.GeometryType.LineGeometry:
             continue
         name_n = _norm_tr_ascii(layer.name())
+        is_excl = any(k in name_n for k in exclude_kw)
+        elev_fld = detect_elevation_field(layer)
         if any(k in name_n for k in strong_kw):
             score = 100
-        elif any(k in name_n for k in weak_kw) and not any(k in name_n for k in exclude_kw):
+        elif any(k in name_n for k in weak_kw) and not is_excl:
             score = 60
+        elif elev_fld is not None and not is_excl:
+            score = 40
         else:
             continue
-        if detect_elevation_field(layer) is not None:
+        if elev_fld is not None:
             score += 25
         if score > best_score:
             best_score = score
@@ -766,8 +773,9 @@ def sample_profile_from_contours(
             out_crossings.clear()
         return [], []
 
-    # Resolve elevation field if missing or ambiguous
-    if not elev_field:
+    # Resolve elevation field if missing, ambiguous, or an ID column (never plot FID as elevation!)
+    id_blocklist = {"fid", "gid", "ogc_fid", "objectid", "oid", "id", "uid", "globalid"}
+    if not elev_field or _norm_tr_ascii(elev_field) in id_blocklist:
         elev_field = detect_elevation_field(contour_layer)
     elif elev_field != GEOM_Z_FIELD:
         fnames = [f.name() for f in contour_layer.fields()]
@@ -775,6 +783,11 @@ def sample_profile_from_contours(
             ef_n = _norm_tr_ascii(elev_field)
             matched = next((fn for fn in fnames if _norm_tr_ascii(fn) == ef_n), None)
             elev_field = matched or detect_elevation_field(contour_layer)
+
+    if elev_field is None:
+        if out_crossings is not None:
+            out_crossings.clear()
+        return [], []
 
     vec_crs = contour_layer.crs()
     xform_to_vec = frame.metric_to_layer(vec_crs)

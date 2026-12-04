@@ -298,11 +298,13 @@ class UrbanCrossSectionDialog(QDialog):
         # MAIN TABS
         # ---------------------------------------------------------------------
         self.main_tabs = QTabWidget()
+        self.main_tabs.setUsesScrollButtons(False)
+        self.main_tabs.tabBar().setExpanding(False)
         self.main_tabs.setStyleSheet("""
             QTabBar::tab {
                 font-size: 12px;
                 font-weight: bold;
-                padding: 8px 20px;
+                padding: 6px 14px;
                 border: 1px solid #cbd5e1;
                 border-bottom: none;
                 border-top-left-radius: 6px;
@@ -1993,11 +1995,35 @@ class UrbanCrossSectionDialog(QDialog):
                 lyr for lyr in proj.mapLayers().values()
                 if isinstance(lyr, QgsVectorLayer) and lyr.isValid() and lyr.geometryType() == QgsWkbTypes.GeometryType.LineGeometry
             ]
-            for vl in lines:
+            cnt_cand = find_contour_vector_layer()
+            cnt_cand_id = cnt_cand.id() if cnt_cand else None
+
+            def _contour_sort_key(vl):
+                if vl.id() == cnt_cand_id:
+                    return (0, vl.name().lower())
+                if detect_elevation_field(vl) is not None:
+                    return (1, vl.name().lower())
+                return (2, vl.name().lower())
+
+            sorted_cnt_lines = sorted(lines, key=_contour_sort_key)
+            for vl in sorted_cnt_lines:
                 self.combo_contour_layer.addItem(vl.name(), vl.id())
 
-            cnt_cand = find_contour_vector_layer()
-            cnt_target = prev_cnt if (prev_cnt and self.combo_contour_layer.findData(prev_cnt) >= 0) else (cnt_cand.id() if cnt_cand else None)
+            prev_cnt_layer = proj.mapLayer(prev_cnt) if prev_cnt else None
+            prev_cnt_is_valid_contour = bool(
+                prev_cnt_layer
+                and isinstance(prev_cnt_layer, QgsVectorLayer)
+                and prev_cnt_layer.isValid()
+                and detect_elevation_field(prev_cnt_layer) is not None
+            )
+            if prev_cnt_is_valid_contour and self.combo_contour_layer.findData(prev_cnt) >= 0:
+                cnt_target = prev_cnt
+            elif cnt_cand_id:
+                cnt_target = cnt_cand_id
+            elif prev_cnt and self.combo_contour_layer.findData(prev_cnt) >= 0:
+                cnt_target = prev_cnt
+            else:
+                cnt_target = None
             if cnt_target:
                 idx = self.combo_contour_layer.findData(cnt_target)
                 if idx >= 0:
@@ -2150,17 +2176,24 @@ class UrbanCrossSectionDialog(QDialog):
         self.combo_contour_field.blockSignals(True)
         prev_field = self.combo_contour_field.currentData()
         self.combo_contour_field.clear()
+        lang = normalize_lang(get_language())
+        self.combo_contour_field.addItem(tr_text("item_none", lang), None)
         layer_id = self.combo_contour_layer.currentData()
         if layer_id:
             layer = QgsProject.instance().mapLayer(layer_id)
             if layer and isinstance(layer, QgsVectorLayer) and layer.isValid():
-                lang = normalize_lang(get_language())
                 for fn in [f.name() for f in layer.fields()]:
                     self.combo_contour_field.addItem(fn, fn)
                 if QgsWkbTypes.hasZ(layer.wkbType()):
                     self.combo_contour_field.addItem(tr_text("item_geom_z", lang), GEOM_Z_FIELD)
                 best_field = detect_elevation_field(layer)
-                target_field = prev_field if (prev_field and self.combo_contour_field.findData(prev_field) >= 0) else best_field
+                id_block = {"fid", "gid", "ogc_fid", "objectid", "oid", "id", "uid", "globalid"}
+                use_prev = bool(
+                    prev_field
+                    and str(prev_field).strip().lower() not in id_block
+                    and self.combo_contour_field.findData(prev_field) >= 0
+                )
+                target_field = prev_field if use_prev else best_field
                 if target_field:
                     idx = self.combo_contour_field.findData(target_field)
                     if idx >= 0:
