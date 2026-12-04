@@ -6,7 +6,7 @@ Saf Python: Hiçbir qgis veya PyQt bağımlılığı içermez.
 """
 
 import math
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 from .i18n import get_language, normalize_lang, retranslate_profile_inplace, tr_text
 
 
@@ -76,6 +76,8 @@ class VegetationCluster:
         tree_count: int = 3,
         tree_height: float = 7.0,
         tree_type: str = "deciduous",  # "deciduous" (yapraklı), "pine" (iğne yapraklı/çam)
+        is_background: bool = False,
+        depth_dist: float = 0.0,
     ):
         self.center_dist = float(center_dist)
         self.ground_elevation = float(ground_elevation)
@@ -83,6 +85,8 @@ class VegetationCluster:
         self.tree_count = max(1, int(tree_count))
         self.tree_height = float(tree_height)
         self.tree_type = tree_type
+        self.is_background = bool(is_background)
+        self.depth_dist = max(0.0, float(depth_dist))
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -92,6 +96,8 @@ class VegetationCluster:
             "tree_count": self.tree_count,
             "tree_height": self.tree_height,
             "tree_type": self.tree_type,
+            "is_background": self.is_background,
+            "depth_dist": self.depth_dist,
         }
 
 
@@ -142,6 +148,7 @@ class UrbanProfile:
         look_direction: str = "auto",  # "auto", "left", "right", "both", "cut_only"
         look_depth: float = 25.0,
         contour_crossings: Optional[List[tuple]] = None,
+        turn_points: Optional[List[Tuple[float, str, float]]] = None,
         language: Optional[str] = None,
     ):
         self.language = normalize_lang(language or get_language())
@@ -165,11 +172,18 @@ class UrbanProfile:
         self.look_direction = look_direction
         self.look_depth = max(0.0, float(look_depth))
         self.contour_crossings = contour_crossings or []
+        self.turn_points = turn_points or []
         self.unclustered_buildings: Optional[List[BuildingMass]] = None
 
         # Arazi noktaları boşsa varsayılan topografya oluştur
         if not self.terrain_points:
             self._generate_default_terrain()
+
+        # Kırık / dönüş noktaları boşsa başlangıç (A) ve bitiş (B) oluştur
+        if not self.turn_points and self.terrain_points:
+            z_s = self.terrain_points[0][1]
+            z_e = self.terrain_points[-1][1]
+            self.turn_points = [(0.0, "A", z_s), (round(self.total_length, 2), "B", z_e)]
 
         # Eğim noktaları boşsa otomatik hesapla
         if not self.slope_points and self.terrain_points:
@@ -326,16 +340,25 @@ class UrbanProfile:
             "vertical_exaggeration": self.vertical_exaggeration,
             "look_direction": self.look_direction,
             "look_depth": self.look_depth,
+            "turn_points": list(getattr(self, "turn_points", [])),
+            "vertex_count": len(getattr(self, "turn_points", [])),
+            "turn_count": max(0, len(getattr(self, "turn_points", [])) - 2),
+            "is_polyline": len(getattr(self, "turn_points", [])) > 2,
         }
 
     def calculate_slopes(self) -> List[Dict[str, Any]]:
         """Önemli yamaç segmentlerindeki eğim yüzdelerini hesaplar."""
+        if self.total_length <= 0.1 or len(self.terrain_points) < 2:
+            return []
         slopes = []
-        step = max(40.0, self.total_length / 7.0)
-        cur = 0.0
-        while cur + step <= self.total_length + 0.1:
-            x0 = cur
-            x1 = min(self.total_length, cur + step)
+        if self.total_length <= 40.0:
+            num_segs = 1
+        else:
+            num_segs = min(7, max(2, int(round(self.total_length / 50.0))))
+        step = self.total_length / float(num_segs)
+        for i in range(num_segs):
+            x0 = i * step
+            x1 = self.total_length if i == num_segs - 1 else (i + 1) * step
             z0 = self.get_elevation_at(x0)
             z1 = self.get_elevation_at(x1)
             dx = max(0.1, x1 - x0)
@@ -350,7 +373,6 @@ class UrbanProfile:
                 "slope_pct": round(slope_pct, 1),
                 "is_critical": abs(slope_pct) >= self.critical_slope_threshold,
             })
-            cur += step
         return slopes
 
     def cluster_buildings(self, max_gap: float = 18.0, min_width: float = 20.0):
@@ -523,6 +545,18 @@ class UrbanProfile:
             if s_d <= cx <= e_d
         ]
 
+        # 7. Kırık ve köşe noktaları (Turn points)
+        seg_turns = [
+            (round(tx - s_d, 2), tlbl, tz)
+            for tx, tlbl, tz in getattr(self, "turn_points", [])
+            if s_d <= tx <= e_d
+        ]
+        if not seg_turns:
+            seg_turns = [
+                (0.0, "A", self.get_elevation_at(s_d)),
+                (round(seg_len, 2), "B", self.get_elevation_at(e_d)),
+            ]
+
         seg_lang = getattr(self, "language", "en")
         base_title = self.title.split(" [Bölüm")[0].split(" [Sheet")[0]
         if seg_lang == "tr":
@@ -549,6 +583,7 @@ class UrbanProfile:
             look_direction=self.look_direction,
             look_depth=self.look_depth,
             contour_crossings=seg_crossings,
+            turn_points=seg_turns,
             language=seg_lang,
         )
 
@@ -702,7 +737,9 @@ def preset_profile_hillside_aa(lang: Optional[str] = None) -> UrbanProfile:
 
     buildings = [
         BuildingMass(start_dist=75.0, end_dist=95.0, ground_elevation=prof.get_elevation_at(85.0), floors=3, label="Residential"),
+        BuildingMass(start_dist=180.0, end_dist=208.0, ground_elevation=prof.get_elevation_at(194.0), floors=3, label="Terrace Housing", is_cut=False, depth_dist=16.0),
         BuildingMass(start_dist=245.0, end_dist=275.0, ground_elevation=prof.get_elevation_at(260.0), floors=2, label="Summit Facility"),
+        BuildingMass(start_dist=350.0, end_dist=378.0, ground_elevation=prof.get_elevation_at(364.0), floors=4, label="Civic Center", is_cut=False, depth_dist=22.0),
         BuildingMass(start_dist=420.0, end_dist=445.0, ground_elevation=prof.get_elevation_at(432.5), floors=4, label="Mixed Use"),
         BuildingMass(start_dist=460.0, end_dist=495.0, ground_elevation=prof.get_elevation_at(477.5), floors=5, label="Commercial Hub"),
         BuildingMass(start_dist=570.0, end_dist=590.0, ground_elevation=prof.get_elevation_at(580.0), floors=2, label="Residential"),
@@ -716,10 +753,13 @@ def preset_profile_hillside_aa(lang: Optional[str] = None) -> UrbanProfile:
         VegetationCluster(center_dist=125.0, ground_elevation=prof.get_elevation_at(125.0), width=24.0, tree_count=5),
         VegetationCluster(center_dist=175.0, ground_elevation=prof.get_elevation_at(175.0), width=22.0, tree_count=4),
         VegetationCluster(center_dist=215.0, ground_elevation=prof.get_elevation_at(215.0), width=16.0, tree_count=3),
+        VegetationCluster(center_dist=250.0, ground_elevation=prof.get_elevation_at(250.0), width=26.0, tree_count=6, is_background=True, depth_dist=20.0),
         VegetationCluster(center_dist=305.0, ground_elevation=prof.get_elevation_at(305.0), width=25.0, tree_count=5),
         VegetationCluster(center_dist=355.0, ground_elevation=prof.get_elevation_at(355.0), width=22.0, tree_count=4),
+        VegetationCluster(center_dist=470.0, ground_elevation=prof.get_elevation_at(470.0), width=24.0, tree_count=5, is_background=True, depth_dist=22.0),
         VegetationCluster(center_dist=525.0, ground_elevation=prof.get_elevation_at(525.0), width=20.0, tree_count=4),
         VegetationCluster(center_dist=610.0, ground_elevation=prof.get_elevation_at(610.0), width=16.0, tree_count=3),
+        VegetationCluster(center_dist=645.0, ground_elevation=prof.get_elevation_at(645.0), width=20.0, tree_count=4, is_background=True, depth_dist=18.0),
     ]
     prof.vegetation = veg
 
@@ -729,6 +769,11 @@ def preset_profile_hillside_aa(lang: Optional[str] = None) -> UrbanProfile:
         RoadIncision(center_dist=550.0, width=10.0, elevation=prof.get_elevation_at(550.0), name="10 m Local Street"),
     ]
     prof.roads = roads
+    prof.turn_points = [
+        (0.0, "A", 115.0),
+        (330.0, "B", 146.0),
+        (700.0, "C", 137.0),
+    ]
 
     if use_lang != "en":
         retranslate_profile_inplace(prof, use_lang)

@@ -147,6 +147,26 @@ class TestUrbanCrossSectionCore(unittest.TestCase):
         self.assertGreater(len(prof_aa.buildings), 4)
         self.assertGreater(len(prof_aa.vegetation), 4)
 
+        # Polyline turn points & fold lines (A -> B -> C)
+        self.assertIsNotNone(prof_aa.turn_points)
+        self.assertEqual(len(prof_aa.turn_points), 3)
+        self.assertEqual(prof_aa.turn_points[0][1], "A")
+        self.assertEqual(prof_aa.turn_points[1][1], "B")
+        self.assertEqual(prof_aa.turn_points[2][1], "C")
+
+        stats = prof_aa.get_statistics()
+        self.assertTrue(stats["is_polyline"])
+        self.assertEqual(stats["turn_count"], 1)
+
+        # Background silhouette elements
+        has_cut_bldg = any(b.is_cut for b in prof_aa.buildings)
+        has_bg_bldg = any(not b.is_cut for b in prof_aa.buildings)
+        self.assertTrue(has_cut_bldg)
+        self.assertTrue(has_bg_bldg)
+
+        has_bg_veg = any(v.is_background for v in prof_aa.vegetation)
+        self.assertTrue(has_bg_veg)
+
         elev_100 = prof_aa.get_elevation_at(100.0)
         self.assertEqual(elev_100, 127.0)
 
@@ -168,6 +188,10 @@ class TestUrbanCrossSectionCore(unittest.TestCase):
         self.assertIn("1:1000 A-A' URBAN SECTION", svg)
         self.assertIn("skyGrad", svg)
         self.assertIn("soilHatch", svg)
+        self.assertIn("A:", svg)
+        self.assertIn("B:", svg)
+        self.assertIn("C:", svg)
+        self.assertIn("[B]", svg)
         for ch in "ğüşıöçİĞÜŞÖÇ":
             self.assertNotIn(ch, svg)
 
@@ -378,6 +402,34 @@ class TestUrbanCrossSectionCore(unittest.TestCase):
         seg_sil = [b for b in seg0.buildings if not b.is_cut][0]
         self.assertAlmostEqual(seg_sil.depth_dist, 12.5)
         self.assertAlmostEqual(seg_sil.ground_min_elevation, 99.8)
+
+
+    def test_short_profile_slopes_and_signed_svg(self):
+        p = UrbanProfile(
+            title="Short & Subzero Test",
+            total_length=30.0,
+            terrain_points=[(0.0, -5.0), (15.0, 2.5), (30.0, 10.0)],
+            source_type="contours",
+            contour_crossings=[(0.0, -5.0), (15.0, 2.5), (30.0, 10.0)],
+            language="en",
+        )
+        slopes = p.calculate_slopes()
+        self.assertGreaterEqual(len(slopes), 1)
+        self.assertAlmostEqual(slopes[0]["slope_pct"], 50.0, places=1)
+        svg = SvgUrbanProfileExporter(p).render_to_svg()
+        self.assertNotIn("+-", svg)
+        self.assertIn("-5", svg)
+        self.assertIn("<circle", svg)
+
+        # CrossSection.validate() respects language ('en' vs 'tr')
+        set_language("en")
+        sec_en = get_preset_by_id("15m", lang="en")
+        sec_en.right_of_way = 18.0
+        val_en = sec_en.validate()
+        for ch in "ğüşıöçİĞÜŞÖÇ":
+            self.assertNotIn(ch, str(val_en))
+        val_tr = sec_en.validate(lang="tr")
+        self.assertIn("Kırmızı Çizgi", str(val_tr)) if "Kırmızı" in str(val_tr) else self.assertIn("sınırından", str(val_tr))
 
 
 if __name__ == "__main__":

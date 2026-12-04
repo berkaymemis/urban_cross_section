@@ -154,6 +154,45 @@ def main():
             assert prof_cnt is not None
             assert len(prof_cnt.terrain_points) > 20
 
+        # Çoklu kırıklı kesit (polyline A-B-C) testi
+        from urban_cross_section.gis.profile_sampler import sample_profile_from_polyline
+        poly_pts = [
+            QgsPointXY(560000.0, 4218000.0),
+            QgsPointXY(560300.0, 4218150.0),
+            QgsPointXY(560700.0, 4218000.0),
+        ]
+        prof_poly = sample_profile_from_polyline(
+            poly_pts,
+            title="1/1000 KIRIKLI POLİGON KESİT",
+            source_mode="contours" if os.path.exists(contour_file) else "synthetic",
+            contour_layer=v_cnt if os.path.exists(contour_file) else None,
+            contour_elev_field="kot" if os.path.exists(contour_file) else None,
+        )
+        assert prof_poly is not None
+        assert prof_poly.turn_points is not None
+        assert len(prof_poly.turn_points) == 3
+        assert prof_poly.turn_points[0][1] == "A"
+        assert prof_poly.turn_points[1][1] == "B"
+        assert prof_poly.turn_points[2][1] == "C"
+        stats_poly = prof_poly.get_statistics()
+        assert stats_poly["is_polyline"] is True
+        assert stats_poly["turn_count"] == 1
+
+        # Harita aracı (SectionLineMapTool) poligon/kırık sinyalleri testi
+        from qgis.gui import QgsMapCanvas
+        canvas = QgsMapCanvas()
+        from urban_cross_section.gis.map_tool_section import SectionLineMapTool
+        tool = SectionLineMapTool(canvas)
+        poly_completed_called = []
+        tool.polylineCompleted.connect(lambda pts: poly_completed_called.append(pts))
+        tool.add_point(QgsPointXY(100.0, 200.0))
+        tool.add_point(QgsPointXY(200.0, 300.0))
+        tool.add_point(QgsPointXY(300.0, 250.0))
+        assert len(tool.points) == 3
+        tool.complete_polyline()
+        assert len(poly_completed_called) == 1
+        assert len(poly_completed_called[0]) == 3
+
         # Yol katmanı kesişim ve KeyError güvenliği testi
         from qgis.core import QgsField, QgsFeature
         from qgis.PyQt.QtCore import QVariant
@@ -304,6 +343,18 @@ def main():
         assert ok_batch and os.path.isdir(tmp_batch_dir)
         batch_svgs = [f for f in os.listdir(tmp_batch_dir) if f.endswith(".svg")]
         assert len(batch_svgs) == 1
+        assert batch_svgs[0].endswith("_0m.svg") and not batch_svgs[0].endswith("_svg.svg"), batch_svgs
+
+        # Batch export with omitted WIDTH_FIELD must fall back cleanly to DEFAULT_WIDTH
+        import shutil
+        tmp_batch_opt = os.path.join(tmp_dir, "smoke_batch_opt")
+        res_bopt, ok_bopt = alg_batch.run(
+            {"INPUT_LAYER": mem_proc_road, "WIDTH_FIELD": "", "DEFAULT_WIDTH": 12.0, "OUTPUT_FOLDER": tmp_batch_opt},
+            p_ctx,
+            p_fb,
+        )
+        assert ok_bopt and len([f for f in os.listdir(tmp_batch_opt) if f.endswith(".svg")]) == 1
+        shutil.rmtree(tmp_batch_opt, ignore_errors=True)
 
         # 7. QGIS Print Layout Insertion Test
         from urban_cross_section.gis.layout_inserter import insert_section_image_to_layout
@@ -324,6 +375,173 @@ def main():
                 os.remove(p)
         if os.path.isdir(tmp_batch_dir):
             shutil.rmtree(tmp_batch_dir, ignore_errors=True)
+
+        # 8. Regression Checks: Turkish Diacritics, Units, Outer Contours, LineStringZ, EPSG:4326/3857, MainDialog Auto-Mode
+        from qgis.core import QgsCoordinateReferenceSystem
+        from urban_cross_section.gis.profile_sampler import (
+            GEOM_Z_FIELD,
+            find_contour_vector_layer,
+            detect_elevation_field,
+            sample_profile_from_contours,
+            sample_profile_between_points,
+        )
+        from urban_cross_section.gis.layer_reader import extract_selected_road_info
+
+        reg_proj = QgsProject.instance()
+        reg_proj.removeAllMapLayers()
+        crs_32635 = QgsCoordinateReferenceSystem("EPSG:32635")
+        reg_proj.setCrs(crs_32635)
+
+        # 8a. Turkish contour layer + YÜKSEKLİK + string units + outer brackets + close steep contours
+        cnt_tr = QgsVectorLayer("LineString?crs=epsg:32635", "Eşyükselti Eğrileri", "memory")
+        pr_c = cnt_tr.dataProvider()
+        pr_c.addAttributes([QgsField("YÜKSEKLİK", QVariant.String), QgsField("tip", QVariant.String)])
+        cnt_tr.updateFields()
+        feats_c = []
+        for x_pos, z_str in [(499950.0, "100 m"), (500050.0, "110"), (500050.15, "111,0 m"), (500150.0, "120 m")]:
+            fc = QgsFeature(cnt_tr.fields())
+            fc.setGeometry(QgsGeometry.fromPolylineXY([QgsPointXY(x_pos, 4199900.0), QgsPointXY(x_pos, 4200100.0)]))
+            fc["YÜKSEKLİK"] = z_str
+            fc["tip"] = "ara"
+            feats_c.append(fc)
+        pr_c.addFeatures(feats_c)
+        cnt_tr.updateExtents()
+        reg_proj.addMapLayer(cnt_tr)
+
+        assert find_contour_vector_layer() == cnt_tr
+        assert detect_elevation_field(cnt_tr) == "YÜKSEKLİK"
+
+        crossings_chk = []
+        t_pts, s_pts = sample_profile_from_contours(
+            QgsPointXY(500000.0, 4200000.0),
+            QgsPointXY(500100.0, 4200000.0),
+            cnt_tr,
+            elev_field=None,
+            step_meters=2.0,
+            project_crs=crs_32635,
+            out_crossings=crossings_chk,
+        )
+        # Close distinct contours (0.15m apart: 110 & 111) must both survive
+        assert len(crossings_chk) == 2, f"Expected 2 close distinct crossings, got {crossings_chk}"
+        # Outer contours at x=499950 (100m) and x=500150 (120m) must give slope at A & B (~105..115m, never flat 110/111)
+        assert 102.0 <= t_pts[0][1] <= 108.0, f"Start elevation should interpolate from outer 100m, got {t_pts[0]}"
+        assert 113.0 <= t_pts[-1][1] <= 119.0, f"End elevation should interpolate toward outer 120m, got {t_pts[-1]}"
+        assert len(s_pts) == len(t_pts)
+
+        # 8b. 3D LineStringZ fallback & no-attribute layer never returning fid
+        cnt_z = QgsVectorLayer("LineStringZ?crs=epsg:32635", "izoips_3d", "memory")
+        pr_z = cnt_z.dataProvider()
+        pr_z.addAttributes([QgsField("fid", QVariant.Int)])
+        cnt_z.updateFields()
+        from qgis.core import QgsPoint
+        fz1 = QgsFeature(cnt_z.fields())
+        fz1.setGeometry(QgsGeometry.fromPolyline([QgsPoint(500020.0, 4199950.0, 55.0), QgsPoint(500020.0, 4200050.0, 55.0)]))
+        fz1["fid"] = 999
+        fz2 = QgsFeature(cnt_z.fields())
+        fz2.setGeometry(QgsGeometry.fromPolyline([QgsPoint(500080.0, 4199950.0, 65.0), QgsPoint(500080.0, 4200050.0, 65.0)]))
+        fz2["fid"] = 888
+        pr_z.addFeatures([fz1, fz2])
+        assert detect_elevation_field(cnt_z) == GEOM_Z_FIELD
+        t_z, _ = sample_profile_from_contours(
+            QgsPointXY(500000.0, 4200000.0),
+            QgsPointXY(500100.0, 4200000.0),
+            cnt_z,
+            elev_field=GEOM_Z_FIELD,
+            project_crs=crs_32635,
+        )
+        assert any(abs(z - 55.0) < 0.1 for _, z in t_z) and all(z < 100.0 for _, z in t_z)
+
+        # 8c. Geographic EPSG:4326 true local metric length & contour intersection against EPSG:32635 contours
+        from qgis.core import QgsCoordinateTransform
+        crs_4326 = QgsCoordinateReferenceSystem("EPSG:4326")
+        reg_proj.setCrs(crs_4326)
+        ct_to_4326 = QgsCoordinateTransform(crs_32635, crs_4326, reg_proj)
+        pt_a_4326 = ct_to_4326.transform(QgsPointXY(500000.0, 4200000.0))
+        pt_b_4326 = ct_to_4326.transform(QgsPointXY(500100.0, 4200000.0))
+        prof_4326 = sample_profile_between_points(
+            pt_a_4326,
+            pt_b_4326,
+            source_mode="contours",
+            contour_layer=cnt_tr,
+            contour_elev_field="YÜKSEKLİK",
+            auto_detect_layers=False,
+            project_crs=crs_4326,
+        )
+        assert 99.0 <= prof_4326.total_length <= 101.0, f"4326 total_length mismatch: {prof_4326.total_length}"
+        assert len(prof_4326.contour_crossings) == 2
+
+        # 8d. MainDialog auto-switches to 'contours' mode when only contours are present
+        from urban_cross_section.ui.main_dialog import UrbanCrossSectionDialog
+        dlg_chk = UrbanCrossSectionDialog(iface=None)
+        assert dlg_chk.combo_topo_mode.currentData() == "contours"
+        dlg_chk.close()
+
+        # 8e. Uppercase WIDTH / AD & Turkish GENİŞLİK road extraction
+        road_up = QgsVectorLayer("LineString?crs=epsg:32635", "YOL_UP", "memory")
+        pr_ru = road_up.dataProvider()
+        pr_ru.addAttributes([QgsField("AD", QVariant.String), QgsField("WIDTH", QVariant.Double)])
+        road_up.updateFields()
+        fr_u = QgsFeature(road_up.fields())
+        fr_u.setGeometry(QgsGeometry.fromPolylineXY([QgsPointXY(500000.0, 4200000.0), QgsPointXY(500050.0, 4200000.0)]))
+        fr_u["AD"] = "Atatürk Bulvarı"
+        fr_u["WIDTH"] = 20.0
+        pr_ru.addFeatures([fr_u])
+        road_up.selectAll()
+        info_u = extract_selected_road_info(road_up)
+        assert info_u["name"] == "Atatürk Bulvarı" and info_u["width"] == 20.0
+
+        road_tr = QgsVectorLayer("LineString?crs=epsg:32635", "YOL_TR", "memory")
+        pr_rt = road_tr.dataProvider()
+        pr_rt.addAttributes([QgsField("AD", QVariant.String), QgsField("GENİŞLİK", QVariant.String)])
+        road_tr.updateFields()
+        fr_t = QgsFeature(road_tr.fields())
+        fr_t.setGeometry(QgsGeometry.fromPolylineXY([QgsPointXY(500000.0, 4200000.0), QgsPointXY(500050.0, 4200000.0)]))
+        fr_t["AD"] = "10. Sokak"
+        fr_t["GENİŞLİK"] = "18 m"
+        pr_rt.addFeatures([fr_t])
+        road_tr.selectAll()
+        info_t = extract_selected_road_info(road_tr)
+        assert info_t["name"] == "10. Sokak" and info_t["width"] == 18.0, f"GENİŞLİK mismatch: {info_t}"
+
+        # 8f. All-NULL contour layer must NOT invent fake sine wave terrain
+        cnt_null = QgsVectorLayer("LineString?crs=epsg:32635", "cnt_null", "memory")
+        pr_cn = cnt_null.dataProvider()
+        pr_cn.addAttributes([QgsField("kot", QVariant.Double)])
+        cnt_null.updateFields()
+        fc_n = QgsFeature(cnt_null.fields())
+        fc_n.setGeometry(QgsGeometry.fromPolylineXY([QgsPointXY(500020.0, 4199950.0), QgsPointXY(500020.0, 4200050.0)]))
+        pr_cn.addFeatures([fc_n])
+        prof_null = sample_profile_between_points(
+            QgsPointXY(500000.0, 4200000.0),
+            QgsPointXY(500100.0, 4200000.0),
+            source_mode="contours",
+            contour_layer=cnt_null,
+            contour_elev_field="kot",
+            auto_detect_layers=False,
+            project_crs=crs_32635,
+        )
+        assert all(z == 0.0 for _, z in prof_null.terrain_points), f"All-NULL contour invented terrain: {prof_null.terrain_points[:3]}"
+
+        # 8g. SectionLineMapTool metric preview works cleanly on EPSG:4326 geographic canvas
+        from qgis.gui import QgsMapCanvas
+        from urban_cross_section.gis.map_tool_section import SectionLineMapTool
+        c_geo = QgsMapCanvas()
+        c_geo.setDestinationCrs(crs_4326)
+        mt_geo = SectionLineMapTool(c_geo, look_mode="left", look_depth=25.0)
+        mt_geo._update_preview(pt_a_4326, pt_b_4326)
+        assert mt_geo.corridor_band.numberOfVertices() >= 4, "Geographic corridor rubber band must not skip <1 deg lines"
+        mt_geo.reset()
+
+        reg_proj.removeAllMapLayers()
+        add_cross_section_to_map(
+            road_geometry=QgsGeometry.fromPolylineXY([pt_a_4326, pt_b_4326]),
+            right_of_way=20.0,
+            label="B - B'",
+            road_name="Geo Road",
+            project=reg_proj,
+            source_crs=crs_4326,
+        )
+        reg_proj.removeAllMapLayers()
 
         plugin.unload()
 

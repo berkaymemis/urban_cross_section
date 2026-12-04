@@ -17,18 +17,21 @@ except ImportError:
     QgsRubberBand = None
     QgsGeometry = None
 
+from .profile_sampler import _MetricFrame
+
 
 class SectionLineMapTool(QgsMapTool):
-    """Haritada A ve B noktalarına tıklayarak kesit çizgisi ve bakış yönü okları çeken interaktif harita aracı."""
+    """Haritada A ve B noktalarına (veya kırıklı A-B-C... hattına) tıklayarak kesit çizgisi çeken interaktif harita aracı."""
 
+    polylineCompleted = pyqtSignal(object)  # (points: List[QgsPointXY])
     sectionLineCompleted = pyqtSignal(object, object)  # (pt_a: QgsPointXY, pt_b: QgsPointXY)
     firstPointPicked = pyqtSignal(object)  # (pt_a: QgsPointXY)
+    vertexPicked = pyqtSignal(int, object)  # (count: int, pt: QgsPointXY)
 
     def __init__(self, canvas, look_mode: str = "auto", look_depth: float = 25.0):
         super().__init__(canvas)
         self.canvas = canvas
-        self.pt_a = None
-        self.pt_b = None
+        self.points: list = []
         self._last_hover = None
         self.look_mode = look_mode
         self.look_depth = max(0.0, float(look_depth))
@@ -51,33 +54,49 @@ class SectionLineMapTool(QgsMapTool):
             self.arrow_band.setColor(QColor("#1d4ed8"))
             self.arrow_band.setWidth(2)
 
+    @property
+    def pt_a(self):
+        return self.points[0] if self.points else None
+
+    @property
+    def pt_b(self):
+        return self.points[-1] if len(self.points) >= 2 else None
+
     def set_look_options(self, look_mode: str, look_depth: float):
         self.look_mode = look_mode
         self.look_depth = max(0.0, float(look_depth))
-        if self.pt_a is not None and self._last_hover is not None:
-            self._update_preview(self.pt_a, self._last_hover)
+        if self.points and self._last_hover is not None:
+            self._update_polyline_preview(self._last_hover)
 
-    def _update_preview(self, pt_a, pt_b):
+    def _update_preview(self, pt_a: QgsPointXY, pt_b: QgsPointXY):
+        """Iki noktali onizleme uyumluluk metodu."""
+        self.points = [pt_a]
+        self._last_hover = pt_b
+        self._update_polyline_preview(pt_b)
+
+    def _update_polyline_preview(self, hover_pt=None):
         if not self.rubber_band:
             return
+
+        all_pts = list(self.points)
+        if hover_pt is not None:
+            all_pts.append(hover_pt)
+
         self.rubber_band.reset(QgsWkbTypes.GeometryType.LineGeometry)
-        self.rubber_band.addPoint(pt_a)
-        self.rubber_band.addPoint(pt_b)
+        for pt in all_pts:
+            self.rubber_band.addPoint(pt)
 
         if self.corridor_band:
             self.corridor_band.reset(QgsWkbTypes.GeometryType.PolygonGeometry)
         if self.arrow_band:
             self.arrow_band.reset(QgsWkbTypes.GeometryType.LineGeometry)
 
-        dx = pt_b.x() - pt_a.x()
-        dy = pt_b.y() - pt_a.y()
-        length = math.hypot(dx, dy)
-        if length < 1.0 or self.look_mode == "cut_only" or self.look_depth <= 0.5:
+        if len(all_pts) < 2 or self.look_mode == "cut_only" or self.look_depth <= 0.5:
             return
 
-        ux, uy = dx / length, dy / length
-        # Sol normal (+90 deg CCW)
-        nx, ny = -uy, ux
+        map_crs = None
+        if self.canvas is not None and hasattr(self.canvas, "mapSettings"):
+            map_crs = self.canvas.mapSettings().destinationCrs()
 
         sides = []
         if self.look_mode in ("left", "auto"):
@@ -87,66 +106,110 @@ class SectionLineMapTool(QgsMapTool):
         elif self.look_mode == "both":
             sides = [1.0, -1.0]
 
-        # Bakış koridoru poligonu
-        if self.corridor_band and sides and QgsGeometry:
-            if len(sides) == 2:
-                la = QgsPointXY(pt_a.x() + nx * self.look_depth, pt_a.y() + ny * self.look_depth)
-                lb = QgsPointXY(pt_b.x() + nx * self.look_depth, pt_b.y() + ny * self.look_depth)
-                rb = QgsPointXY(pt_b.x() - nx * self.look_depth, pt_b.y() - ny * self.look_depth)
-                ra = QgsPointXY(pt_a.x() - nx * self.look_depth, pt_a.y() - ny * self.look_depth)
-                ring = [la, lb, rb, ra, la]
-            else:
-                sgn = sides[0]
-                pa_e = QgsPointXY(pt_a.x() + sgn * nx * self.look_depth, pt_a.y() + sgn * ny * self.look_depth)
-                pb_e = QgsPointXY(pt_b.x() + sgn * nx * self.look_depth, pt_b.y() + sgn * ny * self.look_depth)
-                ring = [pt_a, pt_b, pb_e, pa_e, pt_a]
-            self.corridor_band.setToGeometry(QgsGeometry.fromPolygonXY([ring]), None)
-
-        # Mimari Kesit Bakış Okları (A ve B uçlarında dik yön okları - bağımsız MultiPolyline)
-        if self.arrow_band and sides and QgsGeometry:
-            arrow_len = max(8.0, min(self.look_depth * 0.75, length * 0.14))
-            head_len = arrow_len * 0.36
-            arrow_parts = []
-            for sgn in sides:
-                ax, ay = nx * sgn, ny * sgn
-                for base in (pt_a, pt_b):
-                    tip = QgsPointXY(base.x() + ax * arrow_len, base.y() + ay * arrow_len)
-                    w1 = QgsPointXY(tip.x() - ax * head_len + ux * head_len * 0.6, tip.y() - ay * head_len + uy * head_len * 0.6)
-                    w2 = QgsPointXY(tip.x() - ax * head_len - ux * head_len * 0.6, tip.y() - ay * head_len - uy * head_len * 0.6)
-                    arrow_parts.append([base, tip])
-                    arrow_parts.append([w1, tip, w2])
-            self.arrow_band.setToGeometry(QgsGeometry.fromMultiPolylineXY(arrow_parts), None)
-
-    def canvasPressEvent(self, event):
-        if event.button() != Qt.MouseButton.LeftButton:
-            self.reset()
+        if not sides or not QgsGeometry:
             return
 
-        click_pt = self.toMapCoordinates(event.pos())
+        all_arrow_parts = []
+        for i in range(len(all_pts) - 1):
+            p0 = all_pts[i]
+            p1 = all_pts[i + 1]
+            frame = _MetricFrame(p0, p1, map_crs)
+            length = frame.total_len
+            if length < 1.0:
+                continue
 
-        if self.pt_a is None:
-            # 1. Tıklama: A Noktası
-            self.pt_a = click_pt
-            self._last_hover = click_pt
+            pa_m = frame.pt_a_m
+            pb_m = frame.pt_b_m
+            ux, uy = frame.ux, frame.uy
+            nx, ny = frame.nx, frame.ny
+
+            # Bakış koridoru poligonu
+            if self.corridor_band:
+                if len(sides) == 2:
+                    la = frame.point_from_metric(QgsPointXY(pa_m.x() + nx * self.look_depth, pa_m.y() + ny * self.look_depth))
+                    lb = frame.point_from_metric(QgsPointXY(pb_m.x() + nx * self.look_depth, pb_m.y() + ny * self.look_depth))
+                    rb = frame.point_from_metric(QgsPointXY(pb_m.x() - nx * self.look_depth, pb_m.y() - ny * self.look_depth))
+                    ra = frame.point_from_metric(QgsPointXY(pa_m.x() - nx * self.look_depth, pa_m.y() - ny * self.look_depth))
+                    ring = [la, lb, rb, ra, la]
+                else:
+                    sgn = sides[0]
+                    pa_e = frame.point_from_metric(QgsPointXY(pa_m.x() + sgn * nx * self.look_depth, pa_m.y() + sgn * ny * self.look_depth))
+                    pb_e = frame.point_from_metric(QgsPointXY(pb_m.x() + sgn * nx * self.look_depth, pb_m.y() + sgn * ny * self.look_depth))
+                    ring = [p0, p1, pb_e, pa_e, p0]
+                self.corridor_band.addGeometry(QgsGeometry.fromPolygonXY([ring]), None)
+
+            # Bakış Yönü Okları (segmentin orta ve uç kısımlarında)
+            if self.arrow_band:
+                arrow_len = max(8.0, min(self.look_depth * 0.75, length * 0.16))
+                head_len = arrow_len * 0.36
+                for sgn in sides:
+                    ax, ay = nx * sgn, ny * sgn
+                    tip_m = QgsPointXY(pb_m.x() + ax * arrow_len, pb_m.y() + ay * arrow_len)
+                    w1_m = QgsPointXY(tip_m.x() - ax * head_len + ux * head_len * 0.6, tip_m.y() - ay * head_len + uy * head_len * 0.6)
+                    w2_m = QgsPointXY(tip_m.x() - ax * head_len - ux * head_len * 0.6, tip_m.y() - ay * head_len - uy * head_len * 0.6)
+                    tip = frame.point_from_metric(tip_m)
+                    w1 = frame.point_from_metric(w1_m)
+                    w2 = frame.point_from_metric(w2_m)
+                    all_arrow_parts.append([p1, tip])
+                    all_arrow_parts.append([w1, tip, w2])
+
+        if self.arrow_band and all_arrow_parts and QgsGeometry:
+            self.arrow_band.setToGeometry(QgsGeometry.fromMultiPolylineXY(all_arrow_parts), None)
+
+    def add_point(self, pt: QgsPointXY):
+        """Programatik veya GUI uzerinden kesit hattina nokta ekler."""
+        if not self.points:
+            self.points.append(pt)
+            self._last_hover = pt
             if self.rubber_band:
                 self.rubber_band.reset(QgsWkbTypes.GeometryType.LineGeometry)
-                self.rubber_band.addPoint(self.pt_a)
-            self.firstPointPicked.emit(self.pt_a)
+                self.rubber_band.addPoint(pt)
+            self.firstPointPicked.emit(pt)
         else:
-            # 2. Tıklama: B Noktası
-            self.pt_b = click_pt
-            self._update_preview(self.pt_a, self.pt_b)
+            last_pt = self.points[-1]
+            if math.hypot(pt.x() - last_pt.x(), pt.y() - last_pt.y()) > 1e-4:
+                self.points.append(pt)
+                self._last_hover = pt
+                self.vertexPicked.emit(len(self.points), pt)
+                self._update_polyline_preview(pt)
 
-            pt_a = self.pt_a
-            pt_b = self.pt_b
+    def complete_polyline(self):
+        """Kirikli kesit cizimini sonlandirir ve sinyalleri tetikler."""
+        self._finish()
+
+    def _finish(self):
+        if len(self.points) >= 2:
+            pts = list(self.points)
             self.reset()
-            self.sectionLineCompleted.emit(pt_a, pt_b)
+            self.polylineCompleted.emit(pts)
+            self.sectionLineCompleted.emit(pts[0], pts[-1])
+
+    def canvasPressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            click_pt = self.toMapCoordinates(event.pos())
+            self.add_point(click_pt)
+        elif event.button() == Qt.MouseButton.RightButton:
+            if len(self.points) >= 2:
+                self._finish()
+            else:
+                self.reset()
+
+    def canvasDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and len(self.points) >= 2:
+            self._finish()
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if len(self.points) >= 2:
+                self._finish()
+        elif event.key() == Qt.Key.Key_Escape:
+            self.reset()
 
     def canvasMoveEvent(self, event):
-        if self.pt_a is not None:
+        if self.points:
             curr_pt = self.toMapCoordinates(event.pos())
             self._last_hover = curr_pt
-            self._update_preview(self.pt_a, curr_pt)
+            self._update_polyline_preview(curr_pt)
 
     def deactivate(self):
         self.reset()
@@ -154,8 +217,7 @@ class SectionLineMapTool(QgsMapTool):
             super().deactivate()
 
     def reset(self):
-        self.pt_a = None
-        self.pt_b = None
+        self.points.clear()
         self._last_hover = None
         if self.rubber_band:
             self.rubber_band.reset(QgsWkbTypes.GeometryType.LineGeometry)

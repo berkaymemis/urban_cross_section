@@ -209,7 +209,7 @@ class SvgCrossSectionExporter:
         lang = getattr(self.sec, "language", get_language())
         fl_suffix = tr_text("svg_floor_suffix", lang)
         res.append(
-            f'  <text x="{level_x}" y="{by + 4}" font-family="sans-serif" font-size="9" font-weight="bold" '
+            f'  <text x="{level_x}" y="{by + 4}" font-family="Arial" font-size="9" font-weight="bold" '
             f'fill="#475569" text-anchor="{anchor}">▼ +{bldg.total_height:.1f}m ({bldg.floors}{fl_suffix})</text>'
         )
 
@@ -219,40 +219,42 @@ class SvgCrossSectionExporter:
             fy = by + bh - (f + 1) * floor_h
 
             if f == 0 and bldg.ground_floor_commercial:
-                # --- ZEMİN KAT TİCARET / VİTRİN ---
-                # Büyük vitrin camı
+                # --- ZEMİN KAT TİCARET / ÜST TABELA BANDI & VİTRİN ---
+                sign_h = 13.0
+                sign_y = fy + 2.0
                 res.append(
-                    f'  <rect x="{bx + 8}" y="{fy + 10}" width="{bw - 16}" height="{floor_h - 14}" '
-                    f'fill="#e0f2fe" stroke="#0284c7" stroke-width="1.2"/>'
-                )
-                # Dükkan Kapısı
-                door_w = 26
-                res.append(
-                    f'  <rect x="{bx + 16}" y="{fy + 14}" width="{door_w}" height="{floor_h - 18}" '
-                    f'fill="#bae6fd" stroke="#0369a1" stroke-width="1"/>'
+                    f'  <rect x="{bx + 4}" y="{sign_y}" width="{bw - 8}" height="{sign_h}" rx="2" fill="#1e293b"/>'
                 )
                 res.append(
-                    f'  <line x1="{bx + 16 + door_w / 2}" y1="{fy + 14}" x2="{bx + 16 + door_w / 2}" y2="{fy + floor_h - 4}" '
-                    f'stroke="#0369a1" stroke-width="0.8"/>'
+                    f'  <text x="{bx + bw / 2}" y="{sign_y + 9.5}" font-family="Arial" font-size="7.5" font-weight="bold" '
+                    f'fill="#f8fafc" text-anchor="middle">{escape(bldg.shop_name, quote=False)}</text>'
                 )
 
                 # Şık Çizgili Tente (Awning)
-                awning_y = fy + 4
+                awning_y = sign_y + sign_h + 1.0
                 res.append(
-                    f'  <polygon points="{bx + 4},{awning_y} {bx + bw - 4},{awning_y} {bx + bw - 10},{awning_y + 18} {bx + 10},{awning_y + 18}" '
+                    f'  <polygon points="{bx + 4},{awning_y} {bx + bw - 4},{awning_y} {bx + bw - 10},{awning_y + 15} {bx + 10},{awning_y + 15}" '
                     f'fill="{bldg.accent_color}" stroke="#1e3a8a" stroke-width="1.2"/>'
                 )
-                # Tente çizgileri
                 for tx in range(int(bx + 12), int(bx + bw - 12), 16):
-                    res.append(f'  <line x1="{tx}" y1="{awning_y}" x2="{tx}" y2="{awning_y + 18}" stroke="#ffffff" stroke-width="2.5"/>')
+                    res.append(f'  <line x1="{tx}" y1="{awning_y}" x2="{tx}" y2="{awning_y + 15}" stroke="#ffffff" stroke-width="2.5"/>')
 
-                # Dükkan Tabelası
+                # Büyük vitrin camı
+                glass_top = awning_y + 16.0
+                glass_h = max(14.0, (fy + floor_h - 4.0) - glass_top)
                 res.append(
-                    f'  <rect x="{bx + 12}" y="{fy - 8}" width="{bw - 24}" height="11" rx="2" fill="#1e293b"/>'
+                    f'  <rect x="{bx + 8}" y="{glass_top}" width="{bw - 16}" height="{glass_h}" '
+                    f'fill="#e0f2fe" stroke="#0284c7" stroke-width="1.2"/>'
+                )
+                # Dükkan Kapısı
+                door_w = 24
+                res.append(
+                    f'  <rect x="{bx + 16}" y="{glass_top + 2}" width="{door_w}" height="{max(10.0, glass_h - 2)}" '
+                    f'fill="#bae6fd" stroke="#0369a1" stroke-width="1"/>'
                 )
                 res.append(
-                    f'  <text x="{bx + bw / 2}" y="{fy}" font-family="sans-serif" font-size="7.5" font-weight="bold" '
-                    f'fill="#f8fafc" text-anchor="middle">{escape(bldg.shop_name, quote=False)}</text>'
+                    f'  <line x1="{bx + 16 + door_w / 2}" y1="{glass_top + 2}" x2="{bx + 16 + door_w / 2}" y2="{glass_top + glass_h}" '
+                    f'stroke="#0369a1" stroke-width="0.8"/>'
                 )
 
             else:
@@ -400,7 +402,7 @@ class SvgCrossSectionExporter:
             if getattr(self.sec, "has_drainage_pipe", True):
                 parts.append(f'  <circle cx="{dx}" cy="{pipe_y}" r="8.0" fill="#1e293b" stroke="#15803d" stroke-width="2.2"/>')
             if getattr(self.sec, "has_gas_pipe", True):
-                parts.append(f'  <circle cx="{dx - 26}" cy="{pipe_y}" r="4.8" fill="#fef08a" stroke="#eab308" stroke-width="1.8"/>')
+                parts.append(f'  <circle cx="{dx - 34}" cy="{pipe_y}" r="4.8" fill="#fef08a" stroke="#eab308" stroke-width="1.8"/>')
 
         return "\n".join(parts)
 
@@ -480,7 +482,7 @@ class SvgCrossSectionExporter:
                 # Bus Stop Sign
                 lang = getattr(self.sec, "language", get_language())
                 parts.append(f'  <circle cx="{sh_x + 8}" cy="{base_y - sh_h - 10}" r="6" fill="#ef4444" stroke="#b91c1c"/>')
-                parts.append(f'  <text x="{sh_x + 8}" y="{base_y - sh_h - 7}" font-family="sans-serif" font-size="8" font-weight="bold" fill="#ffffff" text-anchor="middle">{tr_text("canvas_bus_sign", lang)}</text>')
+                parts.append(f'  <text x="{sh_x + 8}" y="{base_y - sh_h - 7}" font-family="Arial" font-size="8" font-weight="bold" fill="#ffffff" text-anchor="middle">{tr_text("canvas_bus_sign", lang)}</text>')
 
             # 5. BİSİKLET PARK DEMİRLERİ (U-Racks)
             if elem.has_bike_rack:
@@ -611,7 +613,7 @@ class SvgCrossSectionExporter:
             f'  <rect x="{x + w*0.44 - 14}" y="{y - h*0.5}" width="14" height="6" rx="1.5" fill="#ef4444" stroke="#991b1b"/>',
             # Plate
             f'  <rect x="{x - 14}" y="{y - h*0.38}" width="28" height="8" rx="1" fill="#ffffff" stroke="#0f172a" stroke-width="0.8"/>',
-            f'  <text x="{x}" y="{y - h*0.38 + 6.5}" font-family="sans-serif" font-size="5" font-weight="bold" fill="#0f172a" text-anchor="middle">{tr_text("svg_car_plate", getattr(self.sec, "language", get_language()))}</text>',
+            f'  <text x="{x}" y="{y - h*0.38 + 6.5}" font-family="Arial" font-size="5" font-weight="bold" fill="#0f172a" text-anchor="middle">{tr_text("svg_car_plate", getattr(self.sec, "language", get_language()))}</text>',
             # Yan Aynalar
             f'  <polygon points="{x - w/2},{y - h*0.65} {x - w/2 - 6},{y - h*0.68} {x - w/2 - 6},{y - h*0.62}" fill="#0369a1"/>',
             f'  <polygon points="{x + w/2},{y - h*0.65} {x + w/2 + 6},{y - h*0.68} {x + w/2 + 6},{y - h*0.62}" fill="#0369a1"/>',
@@ -627,7 +629,7 @@ class SvgCrossSectionExporter:
             f'  <rect x="{x - w/2}" y="{y - h}" width="{w}" height="{h - 6}" rx="8" fill="#16a34a" stroke="#14532d" stroke-width="2"/>',
             f'  <rect x="{x - w*0.3}" y="{y - h - 7}" width="{w*0.6}" height="7" rx="2" fill="#334155"/>',
             f'  <rect x="{x - w*0.38}" y="{y - h + 5}" width="{w*0.76}" height="10" rx="2" fill="#0f172a"/>',
-            f'  <text x="{x}" y="{y - h + 13}" font-family="sans-serif" font-size="7" font-weight="bold" fill="#facc15" text-anchor="middle">{tr_text("svg_bus_led", lang)}</text>',
+            f'  <text x="{x}" y="{y - h + 13}" font-family="Arial" font-size="7" font-weight="bold" fill="#facc15" text-anchor="middle">{tr_text("svg_bus_led", lang)}</text>',
             f'  <rect x="{x - w*0.44}" y="{y - h + 18}" width="{w*0.88}" height="{h*0.46}" rx="4" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.2"/>',
             f'  <circle cx="{x - w*0.25}" cy="{y - h + 38}" r="5" fill="#334155" opacity="0.6"/>',
             f'  <circle cx="{x + w*0.25}" cy="{y - h + 38}" r="5" fill="#334155" opacity="0.6"/>',
@@ -636,7 +638,7 @@ class SvgCrossSectionExporter:
             f'  <rect x="{x - w*0.42}" y="{y - 20}" width="16" height="7" rx="1.5" fill="#fef08a" stroke="#ca8a04"/>',
             f'  <rect x="{x + w*0.42 - 16}" y="{y - 20}" width="16" height="7" rx="1.5" fill="#fef08a" stroke="#ca8a04"/>',
             f'  <rect x="{x - 16}" y="{y - 16}" width="32" height="7" fill="#ffffff" stroke="#0f172a"/>',
-            f'  <text x="{x}" y="{y - 11}" font-family="sans-serif" font-size="5" font-weight="bold" fill="#0f172a" text-anchor="middle">{tr_text("svg_bus_plate", lang)}</text>',
+            f'  <text x="{x}" y="{y - 11}" font-family="Arial" font-size="5" font-weight="bold" fill="#0f172a" text-anchor="middle">{tr_text("svg_bus_plate", lang)}</text>',
         ]
         return "\n".join(parts)
 
@@ -663,7 +665,7 @@ class SvgCrossSectionExporter:
 
             # Genişlik Metni
             parts.append(
-                f'  <text x="{mid}" y="{dim_y1 - 6}" font-family="sans-serif" font-size="11.5" font-weight="bold" '
+                f'  <text x="{mid}" y="{dim_y1 - 6}" font-family="Arial" font-size="11.5" font-weight="bold" '
                 f'fill="#0f172a" text-anchor="middle">{elem.width:.2f} m</text>'
             )
 
@@ -671,14 +673,14 @@ class SvgCrossSectionExporter:
             label_y = dim_y1 + 20 if (i % 2 == 0) else dim_y1 + 33
             lbl = escape(elem.label, quote=False)
             parts.append(
-                f'  <text x="{mid}" y="{label_y}" font-family="sans-serif" font-size="9" font-weight="500" '
+                f'  <text x="{mid}" y="{label_y}" font-family="Arial" font-size="9" font-weight="500" '
                 f'fill="#475569" text-anchor="middle">{lbl}</text>'
             )
 
             # Enine Eğim Okları (%2 Drenaj)
             if elem.slope_pct != 0.0 and ew_px > 40:
                 parts.append(
-                    f'  <text x="{mid}" y="{self.y_ground - 4}" font-family="sans-serif" font-size="7.5" '
+                    f'  <text x="{mid}" y="{self.y_ground - 4}" font-family="Arial" font-size="7.5" '
                     f'fill="#94a3b8" text-anchor="middle">◄ %{abs(elem.slope_pct):.1f}</text>'
                 )
 
@@ -696,11 +698,13 @@ class SvgCrossSectionExporter:
         parts.append(f'  <line x1="{rx2 - 5}" y1="{dim_y2 + 5}" x2="{rx2 + 5}" y2="{dim_y2 - 5}" stroke="#dc2626" stroke-width="2.5"/>')
 
         lang = getattr(self.sec, "language", get_language())
+        row_box_w = max(185.0, min(280.0, self.road_width_px + 28.0))
+        row_font = "10.5" if row_box_w < 230.0 else "12"
         parts.append(
-            f'  <rect x="{rmid - 140}" y="{dim_y2 - 12}" width="280" height="24" rx="4" fill="#fef2f2" stroke="#dc2626" stroke-width="1"/>'
+            f'  <rect x="{rmid - row_box_w / 2:.1f}" y="{dim_y2 - 12}" width="{row_box_w:.1f}" height="24" rx="4" fill="#fef2f2" stroke="#dc2626" stroke-width="1"/>'
         )
         parts.append(
-            f'  <text x="{rmid}" y="{dim_y2 + 4}" font-family="sans-serif" font-size="12" font-weight="bold" '
+            f'  <text x="{rmid}" y="{dim_y2 + 4}" font-family="Arial" font-size="{row_font}" font-weight="bold" '
             f'fill="#b91c1c" text-anchor="middle">{tr_text("svg_row_width", lang, row=self.sec.right_of_way)}</text>'
         )
 
@@ -711,7 +715,7 @@ class SvgCrossSectionExporter:
         stats = self.sec.summary_stats()
         lang = getattr(self.sec, "language", get_language())
         parts.append(
-            f'  <text x="{self.canvas_width / 2}" y="42" font-family="sans-serif" font-size="20" font-weight="bold" '
+            f'  <text x="{self.canvas_width / 2}" y="42" font-family="Arial" font-size="20" font-weight="bold" '
             f'letter-spacing="0.5" fill="#0f172a" text-anchor="middle">{escape(self.sec.name.upper(), quote=False)}</text>'
         )
         subtitle = tr_text(
@@ -725,7 +729,7 @@ class SvgCrossSectionExporter:
             cyc_m=stats["cycling_m"],
         )
         parts.append(
-            f'  <text x="{self.canvas_width / 2}" y="68" font-family="sans-serif" font-size="11.5" font-weight="500" '
+            f'  <text x="{self.canvas_width / 2}" y="68" font-family="Arial" font-size="11.5" font-weight="500" '
             f'fill="#475569" text-anchor="middle">{escape(subtitle, quote=False)}</text>'
         )
         parts.append(

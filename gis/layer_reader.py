@@ -8,6 +8,8 @@ from qgis.core import (
     QgsWkbTypes,
 )
 
+from .profile_sampler import _norm_tr_ascii
+
 
 WIDTH_FIELD_CANDIDATES = [
     "genislik",
@@ -19,8 +21,6 @@ WIDTH_FIELD_CANDIDATES = [
     "gen",
     "kademe",
     "yol_kademesi",
-    "name",
-    "ad",
 ]
 
 
@@ -64,13 +64,13 @@ def get_road_line_layers(project=None):
 
 
 def find_width_field(layer):
-    """Katmandaki en olası yol genişliği alan adını döner."""
+    """Katmandaki en olası yol genişliği alan adını gerçek alan adıyla döner."""
     if not layer or not layer.isValid():
         return None
-    field_names = [f.name().lower() for f in layer.fields()]
+    name_map = {_norm_tr_ascii(f.name()): f.name() for f in layer.fields()}
     for candidate in WIDTH_FIELD_CANDIDATES:
-        if candidate in field_names:
-            return candidate
+        if candidate in name_map:
+            return name_map[candidate]
     return None
 
 
@@ -91,12 +91,14 @@ def extract_selected_road_info(layer):
         raw_val = feature[width_field]
         width = parse_road_width(raw_val)
 
-    # İsim bulmaya çalış
+    # İsim bulmaya çalış (orijinal alan adı harf büyüklüğünü koruyarak)
     name = None
-    for nfield in ["ad", "name", "yol_adi", "sokak_adi", "cadde"]:
-        if nfield in [f.name().lower() for f in layer.fields()]:
-            val = feature[nfield]
-            if val and str(val).strip():
+    name_map = {_norm_tr_ascii(f.name()): f.name() for f in layer.fields()}
+    for nfield in ["ad", "isim", "name", "yol_adi", "sokak_adi", "cadde"]:
+        actual_fn = name_map.get(nfield)
+        if actual_fn:
+            val = feature[actual_fn]
+            if val is not None and str(val).strip() and str(val).strip().upper() != "NULL":
                 name = str(val).strip()
                 break
 

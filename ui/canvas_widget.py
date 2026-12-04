@@ -46,13 +46,13 @@ class SectionCanvasWidget(QWidget):
     def __init__(self, section=None, parent=None):
         super().__init__(parent)
         self.section = section
-        self.setMinimumSize(920, 520)
+        self.setMinimumSize(820, 360)
         self.setMouseTracking(True)
 
         self.ppm = 32.0
         self.margin_x = 45.0
-        self.margin_top = 80.0
-        self.margin_bottom = 145.0
+        self.margin_top = 86.0
+        self.margin_bottom = 148.0
 
         self.hovered_element_idx = -1
         self.selected_element_idx = 0
@@ -204,7 +204,7 @@ class SectionCanvasWidget(QWidget):
         right_sb_m = sec.right_building.setback if show_bldgs else 0.5
         total_span = sec.total_width + left_sb_m + right_sb_m + bldg_visible_w_m * 2
         avail_w = max(400.0, float(w - self.margin_x * 2))
-        self.ppm = max(24.0, min(50.0, avail_w / total_span))
+        self.ppm = max(12.0, min(50.0, avail_w / max(1.0, total_span)))
 
         # Zemin Y koordinatı
         y_ground = h - self.margin_bottom
@@ -247,8 +247,8 @@ class SectionCanvasWidget(QWidget):
     def _draw_streetmix_buildings(self, p, sec, x_start, x_road, y_ground, bldg_w, road_w, left_sb, right_sb):
         p.save()
 
-        # Binalar sokak kesitine orantılı 3 katlı mimari cephe (~9.5m yükseklik)
-        frame_h = min(y_ground - 25, 8.5 * self.ppm)
+        # Buildings: 3-story architectural facade scaled cleanly below card area
+        frame_h = min(max(120.0, y_ground - 96.0), 8.5 * self.ppm)
 
         # Sol Bina
         lb = sec.left_building
@@ -320,10 +320,12 @@ class SectionCanvasWidget(QWidget):
         p.drawLine(QPointF(bx, store_top_y + 2), QPointF(bx + bw, store_top_y + 2))
 
         # -------------------------------------------------------------
-        # 3. ZEMİN KAT: ÇAĞDAŞ ŞEFFAF CAM VİTRİN VE TİCARİ MEKAN
+        # 3. ZEMİN KAT: ÜST TABELA BANDI & ŞEFFAF CAM VİTRİN
         # -------------------------------------------------------------
         if bldg.ground_floor_commercial:
-            store_rect = QRectF(bx + 4, store_top_y + 4, bw - 8, store_h - 6)
+            sign_h = max(13.0, min(18.0, store_h * 0.22))
+            sign_y = store_top_y + 2.0
+            store_rect = QRectF(bx + 4, sign_y + sign_h + 2.0, bw - 8, max(16.0, store_h - sign_h - 6.0))
 
             # İç mekan sıcak amber aydınlatma gradyanı
             warm_grad = QLinearGradient(store_rect.topLeft(), store_rect.bottomLeft())
@@ -333,29 +335,28 @@ class SectionCanvasWidget(QWidget):
 
             # İç mekan silüetleri (Sarkıt lambalar, vitrin rafları)
             p.setPen(QPen(QColor("#78716c"), 1.0))
+            lamp_top = store_rect.top()
             for lx in (bx + bw * 0.32, bx + bw * 0.68):
-                p.drawLine(QPointF(lx, store_top_y + 4), QPointF(lx, store_top_y + 16))
-                p.fillRect(QRectF(lx - 4, store_top_y + 16, 8, 4), QColor("#1e293b"))
-                p.fillRect(QRectF(lx - 3, store_top_y + 20, 6, 2), QColor("#f59e0b"))
+                p.drawLine(QPointF(lx, lamp_top), QPointF(lx, lamp_top + 10))
+                p.fillRect(QRectF(lx - 4, lamp_top + 10, 8, 4), QColor("#1e293b"))
+                p.fillRect(QRectF(lx - 3, lamp_top + 14, 6, 2), QColor("#f59e0b"))
 
             # Siyah alüminyum vitrin doğraması
             p.setPen(QPen(QColor("#0f172a"), 1.8))
             p.setBrush(BRUSH_STYLE_NOBRUSH)
             p.drawRect(store_rect)
-            p.drawLine(QPointF(bx + bw * 0.52, store_top_y + 4), QPointF(bx + bw * 0.52, store_top_y + store_h - 2))
+            p.drawLine(QPointF(bx + bw * 0.52, store_rect.top()), QPointF(bx + bw * 0.52, store_rect.bottom()))
 
             # Cam yansıma çizgisi
             p.setPen(QPen(QColor(255, 255, 255, 120), 1.5))
-            p.drawLine(QPointF(bx + 10, store_top_y + store_h - 8), QPointF(bx + bw * 0.44, store_top_y + 10))
+            p.drawLine(QPointF(bx + 10, store_rect.bottom() - 6), QPointF(bx + bw * 0.44, store_rect.top() + 5))
 
-            # Şık Antrasit Tabela Bandı (Fascia)
-            sign_h = max(14.0, min(20.0, store_h * 0.22))
-            sign_y = store_top_y - sign_h - 1
+            # Antrasit Tabela Bandı (Vitrin üstü, üst kat penceresiyle ÇAKIŞMAZ)
             p.fillRect(QRectF(bx + 2, sign_y, bw - 4, sign_h), QColor("#0f172a"))
             p.setPen(QPen(QColor("#334155"), 1))
             p.drawRect(QRectF(bx + 2, sign_y, bw - 4, sign_h))
 
-            f_sign = QFont("Segoe UI", 6)
+            f_sign = QFont("Arial", max(5, min(6, int(bw / 22.0))))
             f_sign.setBold(True)
             p.setFont(f_sign)
             p.setPen(QPen(QColor("#f8fafc"), 1))
@@ -363,13 +364,16 @@ class SectionCanvasWidget(QWidget):
             s_name = bldg.shop_name or (
                 tr_text("canvas_shop_left", lang) if is_left else tr_text("canvas_shop_right", lang)
             )
-            p.drawText(QRectF(bx + 2, sign_y, bw - 4, sign_h), ALIGN_CENTER, s_name)
+            max_ch = max(6, int((bw - 8) / 5.2))
+            if len(s_name) > max_ch:
+                s_name = s_name[:max_ch - 2] + ".."
+            p.drawText(QRectF(bx + 3, sign_y, bw - 6, sign_h), ALIGN_CENTER, s_name)
 
             # Modern Mimari Tente / Saçak (Çelik Gergili)
             p.setBrush(QBrush(QColor(bldg.accent_color if bldg.accent_color else "#1e3a8a")))
             p.setPen(QPen(QColor("#0f172a"), 1.2))
             aw_y = sign_y + sign_h + 1
-            aw_depth = min(20.0, bw * 0.32)
+            aw_depth = min(18.0, bw * 0.30)
             if is_left:
                 p.drawPolygon([
                     QPointF(bx + bw - 2, aw_y),
@@ -513,6 +517,17 @@ class SectionCanvasWidget(QWidget):
                 p.drawLine(QPointF(arrow_x - 3, arrow_y - 1), QPointF(arrow_x, arrow_y - 4))
                 p.drawLine(QPointF(arrow_x + 3, arrow_y - 1), QPointF(arrow_x, arrow_y - 4))
 
+            # Çimli Tramvay Çift Hat Ray Kesiti
+            if elem.element_type == ElementType.TRAM_LANE:
+                t_mid = cur_x + ew / 2
+                sleeper_w = min(ew - 8, max(36.0, 2.4 * self.ppm))
+                p.fillRect(QRectF(t_mid - sleeper_w / 2, ey + 2, sleeper_w, 3), QColor("#475569"))
+                rail_offs = (-ew * 0.28, -ew * 0.14, ew * 0.14, ew * 0.28)
+                for roff in rail_offs:
+                    p.fillRect(QRectF(t_mid + roff - 2, ey - 3, 4, 5), QColor("#94a3b8"))
+                    p.setPen(QPen(QColor("#0f172a"), 0.9))
+                    p.drawRect(QRectF(t_mid + roff - 2, ey - 3, 4, 5))
+
             # 2.0% Transverse Drainage Cross-Slope Arrows (Optional)
             if show_slopes and ew >= 38.0:
                 f_slp = QFont("Arial", 5)
@@ -609,6 +624,8 @@ class SectionCanvasWidget(QWidget):
                 p.setPen(QPen(QColor("#1e293b"), 1))
                 p.drawText(QRectF(gal_x - 4, gal_y + gal_h + 1, gal_w + 8, 9), ALIGN_CENTER, tr_text("pipe_gallery_short", lang))
             else:
+                step_l = max(24.0, min(38.0, total_road_px * 0.085))
+                lbl_off_l = 14 if step_l < 34.0 else 8
                 pipe_w_x = x_road + min(30.0, total_road_px * 0.08)
                 if getattr(sec, "has_water_pipe", True):
                     p.setBrush(QBrush(QColor("#0284c7")))
@@ -617,10 +634,10 @@ class SectionCanvasWidget(QWidget):
                     p.setBrush(QBrush(QColor("#38bdf8")))
                     p.drawEllipse(QPointF(pipe_w_x, pipe_y), 5.2, 5.2)
                     p.setPen(QPen(QColor("#1e293b"), 1))
-                    p.drawText(QRectF(pipe_w_x - 16, pipe_y + 8, 32, 9), ALIGN_CENTER, tr_text("pipe_water_short", lang))
+                    p.drawText(QRectF(pipe_w_x - 20, pipe_y + 8, 40, 9), ALIGN_CENTER, tr_text("pipe_water_short", lang))
                     self._utility_rects["water"] = (QRectF(pipe_w_x - 12, pipe_y - 10, 24, 26), tr_text("pipe_water_tip", lang))
 
-                pipe_t_x = pipe_w_x + 28.0
+                pipe_t_x = pipe_w_x + step_l
                 if getattr(sec, "has_telecom_pipe", True):
                     p.setBrush(QBrush(QColor("#dc2626")))
                     p.setPen(QPen(QColor("#0f172a"), 1.0))
@@ -628,10 +645,10 @@ class SectionCanvasWidget(QWidget):
                     p.setBrush(QBrush(QColor("#fca5a5")))
                     p.drawEllipse(QPointF(pipe_t_x, pipe_y), 2.5, 2.5)
                     p.setPen(QPen(QColor("#1e293b"), 1))
-                    p.drawText(QRectF(pipe_t_x - 14, pipe_y + 8, 28, 9), ALIGN_CENTER, tr_text("pipe_telecom_short", lang))
+                    p.drawText(QRectF(pipe_t_x - 16, pipe_y + lbl_off_l, 32, 9), ALIGN_CENTER, tr_text("pipe_telecom_short", lang))
                     self._utility_rects["telecom"] = (QRectF(pipe_t_x - 11, pipe_y - 10, 22, 26), tr_text("pipe_telecom_tip", lang))
 
-                pipe_e_x = pipe_t_x + 26.0
+                pipe_e_x = pipe_t_x + step_l
                 if getattr(sec, "has_power_cable", True):
                     p.setBrush(QBrush(QColor("#ea580c")))
                     p.setPen(QPen(QColor("#0f172a"), 1.0))
@@ -639,7 +656,7 @@ class SectionCanvasWidget(QWidget):
                     p.setBrush(QBrush(QColor("#fdba74")))
                     p.drawEllipse(QPointF(pipe_e_x, pipe_y), 3.0, 3.0)
                     p.setPen(QPen(QColor("#1e293b"), 1))
-                    p.drawText(QRectF(pipe_e_x - 14, pipe_y + 8, 28, 9), ALIGN_CENTER, tr_text("pipe_power_short", lang))
+                    p.drawText(QRectF(pipe_e_x - 16, pipe_y + 8, 32, 9), ALIGN_CENTER, tr_text("pipe_power_short", lang))
                     self._utility_rects["power"] = (QRectF(pipe_e_x - 11, pipe_y - 10, 22, 26), tr_text("pipe_power_tip", lang))
 
             if getattr(sec, "has_sewer_pipe", False):
@@ -656,6 +673,7 @@ class SectionCanvasWidget(QWidget):
                 self._utility_rects["sewer"] = (QRectF(sewer_x - 16, sewer_y - 13, 32, 32), tr_text("pipe_sewer_tip", lang))
 
             pipe_d_x = x_road + total_road_px - min(38.0, total_road_px * 0.10)
+            step_r = max(28.0, min(46.0, total_road_px * 0.11))
             if getattr(sec, "has_drainage_pipe", True):
                 p.setBrush(QBrush(QColor("#15803d")))
                 p.setPen(QPen(QColor("#0f172a"), 1.2))
@@ -663,10 +681,10 @@ class SectionCanvasWidget(QWidget):
                 p.setBrush(QBrush(QColor("#1e293b")))
                 p.drawEllipse(QPointF(pipe_d_x, pipe_y), 7.2, 7.2)
                 p.setPen(QPen(QColor("#1e293b"), 1))
-                p.drawText(QRectF(pipe_d_x - 22, pipe_y + 9, 44, 9), ALIGN_CENTER, tr_text("pipe_drainage_short", lang))
+                p.drawText(QRectF(pipe_d_x - 24, pipe_y + 10, 48, 9), ALIGN_CENTER, tr_text("pipe_drainage_short", lang))
                 self._utility_rects["drainage"] = (QRectF(pipe_d_x - 15, pipe_y - 12, 30, 30), tr_text("pipe_drainage_tip", lang))
 
-            pipe_g_x = pipe_d_x - 32.0
+            pipe_g_x = pipe_d_x - step_r
             if getattr(sec, "has_gas_pipe", True):
                 p.setBrush(QBrush(QColor("#eab308")))
                 p.setPen(QPen(QColor("#0f172a"), 1.0))
@@ -674,7 +692,8 @@ class SectionCanvasWidget(QWidget):
                 p.setBrush(QBrush(QColor("#fef08a")))
                 p.drawEllipse(QPointF(pipe_g_x, pipe_y), 2.8, 2.8)
                 p.setPen(QPen(QColor("#1e293b"), 1))
-                p.drawText(QRectF(pipe_g_x - 16, pipe_y + 8, 32, 9), ALIGN_CENTER, tr_text("pipe_gas_short", lang))
+                g_off = 16 if step_r < 42.0 else 9
+                p.drawText(QRectF(pipe_g_x - 20, pipe_y + g_off, 40, 9), ALIGN_CENTER, tr_text("pipe_gas_short", lang))
                 self._utility_rects["gas"] = (QRectF(pipe_g_x - 12, pipe_y - 10, 24, 26), tr_text("pipe_gas_tip", lang))
 
             if self.hovered_utility_key and self.hovered_utility_key in self._utility_rects:
@@ -851,6 +870,7 @@ class SectionCanvasWidget(QWidget):
 
                 glass_rect = QRectF(sh_x + 2, base_y - sh_h + 1, sh_w - 4, sh_h - 2)
                 p.fillRect(glass_rect, QColor(224, 242, 254, 160))
+                p.setBrush(BRUSH_STYLE_NOBRUSH)
                 p.setPen(QPen(QColor("#38bdf8"), 1.0))
                 p.drawRect(glass_rect)
 
@@ -1064,7 +1084,7 @@ class SectionCanvasWidget(QWidget):
         p.fillRect(QRectF(bx + 18, light_y + 1, w - 36, 2), QColor("#fca5a5"))
 
         # 6. Bagaj Kapağı ve Türk Plakası
-        plate_w = 26.0
+        plate_w = 28.0
         plate_h = 6.0
         plate_y = light_y + 9
         p.fillRect(QRectF(x - plate_w / 2, plate_y, plate_w, plate_h), QColor("#ffffff"))
@@ -1074,7 +1094,7 @@ class SectionCanvasWidget(QWidget):
         f_plate = QFont("Arial", 4)
         f_plate.setBold(True)
         p.setFont(f_plate)
-        p.drawText(QRectF(x - plate_w / 2 + 4, plate_y, plate_w - 4, plate_h), ALIGN_CENTER, "35 ARCH 26")
+        p.drawText(QRectF(x - plate_w / 2 + 4, plate_y, plate_w - 4, plate_h), ALIGN_CENTER, "35 UR 26")
 
         # 7. Yan Dikiz Aynaları
         p.fillRect(QRectF(bx - 5, by + cab_h - 4, 5, 4), QColor("#0284c7"))
@@ -1192,7 +1212,9 @@ class SectionCanvasWidget(QWidget):
         cur_x = x_road
         self._btn_rects.clear()
 
-        card_y = 22.0
+        row0_right = -1e9
+        row1_right = -1e9
+        card_h = 38.0
 
         for i, elem in enumerate(sec.elements):
             ew = elem.width * self.ppm
@@ -1200,9 +1222,22 @@ class SectionCanvasWidget(QWidget):
             is_selected = (i == self.selected_element_idx)
             is_hovered = (i == self.hovered_element_idx)
 
-            card_w = max(48.0, min(ew - 3.0, 105.0))
-            card_x = mid_x - card_w / 2
-            card_h = 42.0
+            card_w = max(62.0, min(ew - 3.0, 110.0))
+            card_x = max(6.0, min(float(self.width()) - card_w - 6.0, mid_x - card_w / 2))
+            if card_x >= row0_right + 3.0:
+                card_y = 6.0
+                row0_right = card_x + card_w
+            elif card_x >= row1_right + 3.0:
+                card_y = 48.0
+                row1_right = card_x + card_w
+            else:
+                card_y = 6.0 if row0_right <= row1_right else 48.0
+                card_x = max(card_x, (row0_right if card_y == 6.0 else row1_right) + 3.0)
+                card_x = min(card_x, float(self.width()) - card_w - 6.0)
+                if card_y == 6.0:
+                    row0_right = card_x + card_w
+                else:
+                    row1_right = card_x + card_w
 
             # 1. Kart Arka Planı
             bg_col = QColor("#ffffff") if is_selected else QColor("#f8fafc")
@@ -1231,20 +1266,20 @@ class SectionCanvasWidget(QWidget):
             p.setFont(f_name)
             p.setPen(QPen(QColor("#1e293b"), 1))
             lbl_short = elem.label
-            max_chars = max(5, int(card_w / 7.0))
+            max_chars = max(6, int((card_w - btn_del_size - 6) / 5.8))
             if len(lbl_short) > max_chars:
                 lbl_short = lbl_short[:max_chars - 2] + ".."
-            p.drawText(QRectF(card_x + 3, card_y + 3, card_w - btn_del_size - 6, 13), ALIGN_LEFT, lbl_short)
+            p.drawText(QRectF(card_x + 4, card_y + 2, card_w - btn_del_size - 8, 13), ALIGN_LEFT, lbl_short)
 
             # 3. [-] Genişlik [+] Butonları
-            btn_size = 14.0
-            btn_minus_rect = QRectF(card_x + 3, card_y + 20, btn_size, btn_size)
-            btn_plus_rect = QRectF(card_x + card_w - btn_size - 3, card_y + 20, btn_size, btn_size)
+            btn_size = 12.0
+            btn_minus_rect = QRectF(card_x + 3, card_y + 19, btn_size, btn_size)
+            btn_plus_rect = QRectF(card_x + card_w - btn_size - 3, card_y + 19, btn_size, btn_size)
 
             self._btn_rects[(i, "minus")] = btn_minus_rect
             self._btn_rects[(i, "plus")] = btn_plus_rect
 
-            f_btn = QFont("Arial", 8)
+            f_btn = QFont("Arial", 7)
             f_btn.setBold(True)
 
             is_minus_hov = (self.hovered_action == (i, "minus"))
@@ -1264,11 +1299,11 @@ class SectionCanvasWidget(QWidget):
             p.drawText(btn_plus_rect, ALIGN_CENTER, "+")
 
             # Ortadaki Genişlik Değeri
-            f_w = QFont("Arial", 7)
+            f_w = QFont("Arial", 6)
             f_w.setBold(True)
             p.setFont(f_w)
             p.setPen(QPen(QColor("#0f172a"), 1))
-            text_w_rect = QRectF(card_x + btn_size + 1, card_y + 19, card_w - (btn_size * 2) - 2, 16)
+            text_w_rect = QRectF(card_x + btn_size + 2, card_y + 18, card_w - (btn_size * 2) - 4, 15)
             p.drawText(text_w_rect, ALIGN_CENTER, f"{elem.width:.2f}m")
 
             # Şeride İnen Kesik Kılavuz Çizgi
@@ -1288,7 +1323,7 @@ class SectionCanvasWidget(QWidget):
         is_night = (theme == "night_lighting")
 
         sub_bottom_y = (y_ground + 84.0) if show_subgrade else (y_ground + 14.0)
-        dim_chain_y = (y_ground + 94.0) if show_subgrade else (y_ground + 28.0)
+        dim_chain_y = (y_ground + 102.0) if show_subgrade else (y_ground + 30.0)
         f_dim = QFont("Arial", 7)
         f_dim.setBold(True)
         p.setFont(f_dim)

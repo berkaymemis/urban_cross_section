@@ -146,8 +146,9 @@ class CrossSection:
             return True
         return False
 
-    def validate(self):
-        """MPYY ve Karayolları tasarım standartlarına göre teknik denetim yapar."""
+    def validate(self, lang=None):
+        """Validate cross-section widths against urban street design standards."""
+        is_tr = (normalize_lang(lang or self.language) == "tr")
         warnings = []
         errors = []
 
@@ -156,24 +157,40 @@ class CrossSection:
         if abs(diff) >= 0.05:
             if diff > 0:
                 warnings.append(
-                    f"Toplam eleman genişliği ({self.total_width:.2f} m), yol sınırından ({self.right_of_way:.2f} m) "
-                    f"{abs(diff):.2f} m daha DAR. Kalan alan boşluk olarak kalacaktır."
+                    (
+                        f"Toplam eleman genişliği ({self.total_width:.2f} m), yol sınırından ({self.right_of_way:.2f} m) "
+                        f"{abs(diff):.2f} m daha DAR. Kalan alan boşluk olarak kalacaktır."
+                    )
+                    if is_tr
+                    else (
+                        f"Total strip width ({self.total_width:.2f} m) is {abs(diff):.2f} m narrower than "
+                        f"right-of-way ({self.right_of_way:.2f} m)."
+                    )
                 )
             else:
                 errors.append(
-                    f"Toplam eleman genişliği ({self.total_width:.2f} m), yol sınırını ({self.right_of_way:.2f} m) "
-                    f"{abs(diff):.2f} m AŞIYOR!"
+                    (
+                        f"Toplam eleman genişliği ({self.total_width:.2f} m), yol sınırını ({self.right_of_way:.2f} m) "
+                        f"{abs(diff):.2f} m AŞIYOR!"
+                    )
+                    if is_tr
+                    else (
+                        f"Total strip width ({self.total_width:.2f} m) exceeds right-of-way "
+                        f"({self.right_of_way:.2f} m) by {abs(diff):.2f} m!"
+                    )
                 )
 
         # 2. Asgari kaldırım genişliği denetimi (MPYY: en az 1.50 m)
         sidewalks = [e for e in self.elements if e.element_type == ElementType.SIDEWALK]
         if not sidewalks:
-            warnings.append("Kesitte hiç yaya kaldırımı bulunmuyor!")
+            warnings.append("Kesitte hiç yaya kaldırımı bulunmuyor!" if is_tr else "No pedestrian sidewalk present in section!")
         else:
             for i, sw in enumerate(sidewalks):
                 if sw.width < 1.50:
                     warnings.append(
                         f"Kaldırım #{i+1} ({sw.width:.2f} m) MPYY asgari standardı olan 1.50 m'nin altında!"
+                        if is_tr
+                        else f"Sidewalk #{i+1} ({sw.width:.2f} m) is below the 1.50 m minimum standard."
                     )
 
         # 3. Asgari taşıt şeridi genişliği denetimi (Karayolları / MPYY: en az 2.75 m)
@@ -182,6 +199,8 @@ class CrossSection:
             if lane.width < 2.75:
                 warnings.append(
                     f"Taşıt şeridi #{i+1} ({lane.width:.2f} m) asgari 2.75 m standardının altında!"
+                    if is_tr
+                    else f"Vehicle lane #{i+1} ({lane.width:.2f} m) is below the 2.75 m minimum standard."
                 )
 
         # 4. Bisiklet yolu denetimi (en az 1.20 m)
@@ -190,6 +209,8 @@ class CrossSection:
             if bike.width < 1.20:
                 warnings.append(
                     f"Bisiklet yolu #{i+1} ({bike.width:.2f} m) güvenli asgari 1.20 m genişliğin altında!"
+                    if is_tr
+                    else f"Bike lane #{i+1} ({bike.width:.2f} m) is below the 1.20 m minimum standard."
                 )
 
         return {

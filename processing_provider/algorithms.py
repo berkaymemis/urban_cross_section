@@ -23,7 +23,7 @@ from qgis.PyQt.QtCore import QVariant
 from ..core.presets import get_preset_by_width
 from ..core.svg_exporter import SvgCrossSectionExporter
 from ..gis.cross_line_gen import compute_perpendicular_line
-from ..gis.layer_reader import parse_road_width
+from ..gis.layer_reader import find_width_field, parse_road_width
 
 
 class GenerateCrossSectionLinesAlgorithm(QgsProcessingAlgorithm):
@@ -107,7 +107,9 @@ class GenerateCrossSectionLinesAlgorithm(QgsProcessingAlgorithm):
                 if parsed:
                     w = parsed
 
-            perp_geom = compute_perpendicular_line(geom, right_of_way=w, fraction=0.5)
+            perp_geom = compute_perpendicular_line(
+                geom, right_of_way=w, fraction=0.5, source_crs=layer.crs()
+            )
             if perp_geom:
                 out_feat = QgsFeature(fields)
                 out_feat.setGeometry(perp_geom)
@@ -144,6 +146,7 @@ class BatchExportSectionsAlgorithm(QgsProcessingAlgorithm):
 
     INPUT_LAYER = "INPUT_LAYER"
     WIDTH_FIELD = "WIDTH_FIELD"
+    DEFAULT_WIDTH = "DEFAULT_WIDTH"
     OUTPUT_FOLDER = "OUTPUT_FOLDER"
     EXPORT_SUMMARY = "EXPORT_SUMMARY"
 
@@ -158,9 +161,20 @@ class BatchExportSectionsAlgorithm(QgsProcessingAlgorithm):
         self.addParameter(
             QgsProcessingParameterField(
                 self.WIDTH_FIELD,
-                "Road Width Field",
+                "Road Width Field (Optional)",
                 parentLayerParameterName=self.INPUT_LAYER,
                 type=QgsProcessingParameterField.DataType.Any,
+                optional=True,
+            )
+        )
+        self.addParameter(
+            QgsProcessingParameterNumber(
+                self.DEFAULT_WIDTH,
+                "Default Road Width (m)",
+                type=QgsProcessingParameterNumber.Type.Double,
+                defaultValue=15.0,
+                minValue=2.0,
+                maxValue=120.0,
             )
         )
         self.addParameter(
@@ -181,21 +195,28 @@ class BatchExportSectionsAlgorithm(QgsProcessingAlgorithm):
         if not layer or not layer.isValid():
             raise QgsProcessingException("Valid input line layer is required.")
         width_field = self.parameterAsString(parameters, self.WIDTH_FIELD, context)
+        default_w = self.parameterAsDouble(parameters, self.DEFAULT_WIDTH, context) if self.DEFAULT_WIDTH in parameters else 15.0
         out_folder = self.parameterAsString(parameters, self.OUTPUT_FOLDER, context)
         os.makedirs(out_folder, exist_ok=True)
 
+        if not width_field:
+            width_field = find_width_field(layer) or ""
+
+        field_names = set(layer.fields().names())
         unique_widths = set()
         for feat in layer.getFeatures():
-            val = parse_road_width(feat[width_field])
-            if val:
-                unique_widths.add(round(val, 1))
+            val = parse_road_width(feat[width_field]) if (width_field and width_field in field_names) else None
+            unique_widths.add(round(val if val else default_w, 1))
+
+        if not unique_widths:
+            unique_widths.add(round(default_w, 1))
 
         feedback.pushInfo(f"Detected unique road widths: {sorted(list(unique_widths))} m")
 
         exported_files = []
         for w in sorted(list(unique_widths)):
-            sec = get_preset_by_width(w, lang="en")
-            filename = f"Street_Section_{w:.1f}m.svg".replace(".", "_") + ".svg"
+            sec = get_preset_by_width(w)
+            filename = f"Street_Section_{w:.1f}m".replace(".", "_") + ".svg"
             out_path = os.path.join(out_folder, filename)
             exporter = SvgCrossSectionExporter(sec)
             exporter.save_to_file(out_path)

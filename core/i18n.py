@@ -180,6 +180,8 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "lbl_contour": "Contours:",
         "btn_load_contour": "Contours...",
         "lbl_elev_field": "Elev Field:",
+        "item_none": "None",
+        "item_geom_z": "3D Geometry (Z)",
         "lbl_bldg_layer": "Buildings:",
         "item_none_bldg": "None (No Polygon Layer)",
         "item_none_slope": "None (Compute from DEM)",
@@ -206,12 +208,12 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "prof_status_waiting": "Ready — pick A and B points on map or click Refresh.",
         "prof_status_crit": (
             "CRITICAL SLOPE (>20%) | Max: {max_s:.1f}% (Avg: {avg_s:.1f}%) | "
-            "Elev: +{min_z:.1f}m .. +{max_z:.1f}m (dZ {dz:.1f}m) | "
+            "Elev: {min_z:+.1f}m .. {max_z:+.1f}m (dZ {dz:.1f}m) | "
             "Length: {tot:.1f}m | Critical: {crit_l:.1f}m | Masses: {b_sum} | Look: {look} | Scale: {ex:.0f}x"
         ),
         "prof_status_ok": (
             "BALANCED TERRAIN | Max Slope: {max_s:.1f}% (Avg: {avg_s:.1f}%) | "
-            "Elev: +{min_z:.1f}m .. +{max_z:.1f}m (dZ {dz:.1f}m) | "
+            "Elev: {min_z:+.1f}m .. {max_z:+.1f}m (dZ {dz:.1f}m) | "
             "Length: {tot:.1f}m | Masses: {b_sum} | Look: {look} | Scale: {ex:.0f}x"
         ),
         "mass_info_none": "Mass: None selected (click a building)",
@@ -318,6 +320,15 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "msg_prof_created_title": "Cross-Section Created",
         "msg_prof_created": (
             "Sampled {len:.1f} m A-B section line from map!\n"
+            "Source: {src}\n"
+            "Buildings: {tot} masses (Cut: {cut}, Elevation: {sil})\n"
+            "Look Corridor: {look} ({depth:.0f} m)"
+        ),
+        "mini_pick_polyline": "Picked {lbl} ({x:.1f}, {y:.1f}). Left-click: Add vertex ({next_lbl}) | Right-click: Finish",
+        "msg_polyline_created_title": "Polyline Section Created",
+        "msg_polyline_created": (
+            "Sampled {len:.1f} m polyline section ({path_lbl}) from map!\n"
+            "Vertices: {n_pts} points ({path_lbl})\n"
             "Source: {src}\n"
             "Buildings: {tot} masses (Cut: {cut}, Elevation: {sil})\n"
             "Look Corridor: {look} ({depth:.0f} m)"
@@ -471,6 +482,8 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "lbl_contour": "Eşyükselti:",
         "btn_load_contour": "Eşyükselti...",
         "lbl_elev_field": "Kot Alanı:",
+        "item_none": "Yok",
+        "item_geom_z": "3B Geometri (Z)",
         "lbl_bldg_layer": "Binalar:",
         "item_none_bldg": "Yok (Bina Katmanı Yok)",
         "item_none_slope": "Yok (DEM'den Hesapla)",
@@ -497,12 +510,12 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "prof_status_waiting": "Hazır — haritada A ve B noktalarını seçin veya Yenile'ye basın.",
         "prof_status_crit": (
             "KRİTİK EĞİM (>%20) | Maks: %{max_s:.1f} (Ort: %{avg_s:.1f}) | "
-            "Kot: +{min_z:.1f}m .. +{max_z:.1f}m (Δ{dz:.1f}m) | "
+            "Kot: {min_z:+.1f}m .. {max_z:+.1f}m (Δ{dz:.1f}m) | "
             "Uzunluk: {tot:.1f}m | Kritik: {crit_l:.1f}m | Kütle: {b_sum} | Bakış: {look} | Abartı: {ex:.0f}x"
         ),
         "prof_status_ok": (
             "DENGELİ TOPOGRAFYA | Maks Eğim: %{max_s:.1f} (Ort: %{avg_s:.1f}) | "
-            "Kot: +{min_z:.1f}m .. +{max_z:.1f}m (Δ{dz:.1f}m) | "
+            "Kot: {min_z:+.1f}m .. {max_z:+.1f}m (Δ{dz:.1f}m) | "
             "Uzunluk: {tot:.1f}m | Kütle: {b_sum} | Bakış: {look} | Abartı: {ex:.0f}x"
         ),
         "mass_info_none": "Kütle: Seçili yapı yok (bina üzerine tıklayın)",
@@ -607,6 +620,15 @@ STRINGS: Dict[str, Dict[str, str]] = {
             "Haritadan {len:.1f} m A-B kesit hattı okundu!\n"
             "Kaynak: {src}\n"
             "Yapılar: {tot} kütle (Kesilen: {cut}, Silüet: {sil})\n"
+            "Bakış Koridoru: {look} ({depth:.0f} m)"
+        ),
+        "mini_pick_polyline": "Nokta {lbl} seçildi ({x:.1f}, {y:.1f}). Sol tık: Kırık ekle ({next_lbl}) | Sağ tık: Tamamla",
+        "msg_polyline_created_title": "Kırıklı Kesit Oluşturuldu",
+        "msg_polyline_created": (
+            "Haritadan {len:.1f} m kırıklı kesit hattı ({path_lbl}) örneklendi!\n"
+            "Kırık Köşeleri: {n_pts} nokta ({path_lbl})\n"
+            "Kaynak: {src}\n"
+            "Binalar: {tot} kütle (Kesilen: {cut}, Silüet: {sil})\n"
             "Bakış Koridoru: {look} ({depth:.0f} m)"
         ),
         "msg_multi_saved": "{n} adet 1/1000 SVG pafta kaydedildi:\n{folder}",

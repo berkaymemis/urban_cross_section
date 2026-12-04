@@ -6,6 +6,7 @@ Supports simplified Basic Mode (default) and full Advanced Mode, plus 100% Engli
 default UI with an instant EN / TR bilingual switch.
 """
 
+import math
 import os
 from typing import Optional
 from qgis.PyQt.QtCore import Qt
@@ -35,6 +36,7 @@ from qgis.core import (
     QgsRasterLayer,
     QgsVectorLayer,
     QgsWkbTypes,
+    QgsCoordinateTransform,
 )
 
 from .canvas_widget import SectionCanvasWidget
@@ -43,6 +45,7 @@ from ..gis.compat import ORIENTATION_HORIZONTAL, ALIGN_CENTER, FRAME_VLINE
 from ..core.i18n import (
     get_language,
     set_language,
+    normalize_lang,
     tr_text,
     retranslate_section_inplace,
     retranslate_profile_inplace,
@@ -62,7 +65,9 @@ from ..gis.layer_reader import get_road_line_layers, extract_selected_road_info
 from ..gis.cross_line_gen import add_cross_section_to_map
 from ..gis.layout_inserter import insert_section_image_to_layout
 from ..gis.profile_sampler import (
+    GEOM_Z_FIELD,
     sample_profile_between_points,
+    sample_profile_from_polyline,
     find_dem_raster_layer,
     find_slope_raster_layer,
     find_contour_vector_layer,
@@ -119,6 +124,7 @@ class UrbanCrossSectionDialog(QDialog):
         # Mode 1 State: Street Cross-Section
         self.current_section = get_preset_by_id("15m", lang=get_language())
         self.selected_road_geom = None
+        self.selected_road_crs = None
         self.selected_road_name = "Street"
 
         # Mode 2 State: 1:1000 Urban Profile & Terrain A-B Section
@@ -128,14 +134,15 @@ class UrbanCrossSectionDialog(QDialog):
         self.map_tool_section = None
         self.last_pt_a = None
         self.last_pt_b = None
+        self.last_points = None
 
         self._init_ui()
         self._populate_presets()
         self._sync_ui_from_section()
+        self._retranslate_ui()
         self._refresh_topography_layers()
         self._sync_ui_from_profile()
         self._apply_ui_mode()
-        self._retranslate_ui()
 
     def _init_ui(self):
         root_layout = QVBoxLayout(self)
@@ -852,6 +859,7 @@ class UrbanCrossSectionDialog(QDialog):
         self.lbl_dem = QLabel()
         t_row1.addWidget(self.lbl_dem)
         self.combo_dem_layer = QComboBox()
+        self.combo_dem_layer.currentIndexChanged.connect(self._on_profile_param_changed)
         t_row1.addWidget(self.combo_dem_layer, 2)
 
         self.btn_load_dem = QPushButton()
@@ -862,7 +870,7 @@ class UrbanCrossSectionDialog(QDialog):
         self.lbl_contour = QLabel()
         t_row1.addWidget(self.lbl_contour)
         self.combo_contour_layer = QComboBox()
-        self.combo_contour_layer.currentIndexChanged.connect(self._update_contour_fields)
+        self.combo_contour_layer.currentIndexChanged.connect(self._on_contour_layer_changed)
         t_row1.addWidget(self.combo_contour_layer, 2)
 
         self.btn_load_contour = QPushButton()
@@ -873,7 +881,7 @@ class UrbanCrossSectionDialog(QDialog):
         self.lbl_bldg_layer = QLabel()
         t_row1.addWidget(self.lbl_bldg_layer)
         self.combo_bldg_layer = QComboBox()
-        self.combo_bldg_layer.currentIndexChanged.connect(self._update_bldg_fields)
+        self.combo_bldg_layer.currentIndexChanged.connect(self._on_bldg_layer_changed)
         t_row1.addWidget(self.combo_bldg_layer, 2)
 
         self.lbl_look = QLabel()
@@ -893,6 +901,7 @@ class UrbanCrossSectionDialog(QDialog):
         self.lbl_slope = QLabel()
         adv_gis_layout.addWidget(self.lbl_slope)
         self.combo_slope_layer = QComboBox()
+        self.combo_slope_layer.currentIndexChanged.connect(self._on_profile_param_changed)
         adv_gis_layout.addWidget(self.combo_slope_layer, 2)
 
         self.btn_load_slope = QPushButton()
@@ -903,11 +912,13 @@ class UrbanCrossSectionDialog(QDialog):
         self.lbl_kot = QLabel()
         adv_gis_layout.addWidget(self.lbl_kot)
         self.combo_contour_field = QComboBox()
+        self.combo_contour_field.currentIndexChanged.connect(self._on_profile_param_changed)
         adv_gis_layout.addWidget(self.combo_contour_field, 1)
 
         self.lbl_floors_field = QLabel()
         adv_gis_layout.addWidget(self.lbl_floors_field)
         self.combo_bldg_field = QComboBox()
+        self.combo_bldg_field.currentIndexChanged.connect(self._on_profile_param_changed)
         adv_gis_layout.addWidget(self.combo_bldg_field, 1)
 
         self.lbl_step = QLabel()
@@ -917,6 +928,7 @@ class UrbanCrossSectionDialog(QDialog):
         self.spin_step_m.setValue(2.0)
         self.spin_step_m.setSingleStep(0.5)
         self.spin_step_m.setSuffix(" m")
+        self.spin_step_m.valueChanged.connect(self._on_profile_param_changed)
         adv_gis_layout.addWidget(self.spin_step_m)
 
         self.lbl_depth = QLabel()
@@ -932,10 +944,12 @@ class UrbanCrossSectionDialog(QDialog):
         self.lbl_roads = QLabel()
         adv_gis_layout.addWidget(self.lbl_roads)
         self.combo_road_layer = QComboBox()
+        self.combo_road_layer.currentIndexChanged.connect(self._on_profile_param_changed)
         adv_gis_layout.addWidget(self.combo_road_layer, 2)
 
         self.chk_profile_trees = QCheckBox()
         self.chk_profile_trees.setChecked(False)
+        self.chk_profile_trees.toggled.connect(self._on_profile_param_changed)
         adv_gis_layout.addWidget(self.chk_profile_trees)
 
         topo_layout.addWidget(self.prof_adv_gis_widget)
@@ -1106,8 +1120,13 @@ class UrbanCrossSectionDialog(QDialog):
         self.btn_load_dem.setVisible(adv)
         self.btn_load_contour.setVisible(adv)
 
-        self._on_topography_mode_changed(self.combo_topo_mode.currentIndex())
-        self._update_segment_controls()
+        prev_updating = self._updating_ui
+        self._updating_ui = True
+        try:
+            self._on_topography_mode_changed(self.combo_topo_mode.currentIndex())
+            self._update_segment_controls()
+        finally:
+            self._updating_ui = prev_updating
 
     def _populate_combo_preserving_data(self, combo: QComboBox, items):
         cur_data = combo.currentData()
@@ -1303,6 +1322,11 @@ class UrbanCrossSectionDialog(QDialog):
                 self.combo_bldg_layer.setItemText(0, tr_text("item_none_bldg", lang))
             if self.combo_slope_layer.count() > 0:
                 self.combo_slope_layer.setItemText(0, tr_text("item_none_slope", lang))
+            if self.combo_road_layer.count() > 0 and self.combo_road_layer.itemData(0) is None:
+                self.combo_road_layer.setItemText(0, tr_text("item_none_road", lang))
+            gz_idx = self.combo_contour_field.findData(GEOM_Z_FIELD)
+            if gz_idx >= 0:
+                self.combo_contour_field.setItemText(gz_idx, tr_text("item_geom_z", lang))
             if self.combo_road_layer.count() > 0:
                 self.combo_road_layer.setItemText(0, tr_text("item_none_road", lang))
 
@@ -1731,6 +1755,7 @@ class UrbanCrossSectionDialog(QDialog):
             return
 
         self.selected_road_geom = info["geometry"]
+        self.selected_road_crs = active_layer.crs()
         self.selected_road_name = info["name"]
         self.txt_road_name.setText(self.selected_road_name)
 
@@ -1754,6 +1779,7 @@ class UrbanCrossSectionDialog(QDialog):
                 for f in layers[0].getFeatures():
                     if f.geometry() and not f.geometry().isEmpty():
                         self.selected_road_geom = f.geometry()
+                        self.selected_road_crs = layers[0].crs()
                         break
         if not self.selected_road_geom:
             QMessageBox.warning(self, tr_text("msg_warn", lang), tr_text("msg_no_road_geom", lang))
@@ -1764,6 +1790,7 @@ class UrbanCrossSectionDialog(QDialog):
             right_of_way=self.current_section.right_of_way,
             label="A - A'",
             road_name=self.selected_road_name,
+            source_crs=getattr(self, "selected_road_crs", None),
         )
         if feat:
             QMessageBox.information(self, tr_text("msg_info", lang), tr_text("msg_line_added", lang))
@@ -1919,87 +1946,122 @@ class UrbanCrossSectionDialog(QDialog):
     def _refresh_topography_layers(self):
         lang = get_language()
         proj = QgsProject.instance()
+        prev_updating = self._updating_ui
+        self._updating_ui = True
+        try:
+            prev_mode = self.combo_topo_mode.currentData()
+            prev_dem = self.combo_dem_layer.currentData()
+            prev_slope = self.combo_slope_layer.currentData()
+            prev_cnt = self.combo_contour_layer.currentData()
+            prev_bldg = self.combo_bldg_layer.currentData()
+            prev_road = self.combo_road_layer.currentData()
 
-        self.combo_dem_layer.blockSignals(True)
-        self.combo_slope_layer.blockSignals(True)
-        self.combo_dem_layer.clear()
-        self.combo_slope_layer.clear()
-        self.combo_slope_layer.addItem(tr_text("item_none_slope", lang), None)
+            self.combo_dem_layer.blockSignals(True)
+            self.combo_slope_layer.blockSignals(True)
+            self.combo_dem_layer.clear()
+            self.combo_slope_layer.clear()
+            self.combo_slope_layer.addItem(tr_text("item_none_slope", lang), None)
 
-        rasters = [
-            lyr for lyr in proj.mapLayers().values()
-            if isinstance(lyr, QgsRasterLayer) and lyr.isValid()
-        ]
-        for r in rasters:
-            self.combo_dem_layer.addItem(r.name(), r.id())
-            self.combo_slope_layer.addItem(r.name(), r.id())
+            rasters = [
+                lyr for lyr in proj.mapLayers().values()
+                if isinstance(lyr, QgsRasterLayer) and lyr.isValid()
+            ]
+            for r in rasters:
+                self.combo_dem_layer.addItem(r.name(), r.id())
+                self.combo_slope_layer.addItem(r.name(), r.id())
 
-        dem_cand = find_dem_raster_layer()
-        if dem_cand:
-            idx = self.combo_dem_layer.findData(dem_cand.id())
-            if idx >= 0:
-                self.combo_dem_layer.setCurrentIndex(idx)
+            dem_cand = find_dem_raster_layer()
+            dem_target = prev_dem if (prev_dem and self.combo_dem_layer.findData(prev_dem) >= 0) else (dem_cand.id() if dem_cand else None)
+            if dem_target:
+                idx = self.combo_dem_layer.findData(dem_target)
+                if idx >= 0:
+                    self.combo_dem_layer.setCurrentIndex(idx)
 
-        slope_cand = find_slope_raster_layer()
-        if slope_cand:
-            idx = self.combo_slope_layer.findData(slope_cand.id())
-            if idx >= 0:
-                self.combo_slope_layer.setCurrentIndex(idx)
+            slope_cand = find_slope_raster_layer()
+            slope_target = prev_slope if (prev_slope and self.combo_slope_layer.findData(prev_slope) >= 0) else (slope_cand.id() if slope_cand else None)
+            if slope_target:
+                idx = self.combo_slope_layer.findData(slope_target)
+                if idx >= 0:
+                    self.combo_slope_layer.setCurrentIndex(idx)
 
-        self.combo_dem_layer.blockSignals(False)
-        self.combo_slope_layer.blockSignals(False)
+            self.combo_dem_layer.blockSignals(False)
+            self.combo_slope_layer.blockSignals(False)
 
-        self.combo_contour_layer.blockSignals(True)
-        self.combo_contour_layer.clear()
-        lines = [
-            lyr for lyr in proj.mapLayers().values()
-            if isinstance(lyr, QgsVectorLayer) and lyr.isValid() and lyr.geometryType() == QgsWkbTypes.GeometryType.LineGeometry
-        ]
-        for vl in lines:
-            self.combo_contour_layer.addItem(vl.name(), vl.id())
+            self.combo_contour_layer.blockSignals(True)
+            self.combo_contour_layer.clear()
+            lines = [
+                lyr for lyr in proj.mapLayers().values()
+                if isinstance(lyr, QgsVectorLayer) and lyr.isValid() and lyr.geometryType() == QgsWkbTypes.GeometryType.LineGeometry
+            ]
+            for vl in lines:
+                self.combo_contour_layer.addItem(vl.name(), vl.id())
 
-        cnt_cand = find_contour_vector_layer()
-        if cnt_cand:
-            idx = self.combo_contour_layer.findData(cnt_cand.id())
-            if idx >= 0:
-                self.combo_contour_layer.setCurrentIndex(idx)
+            cnt_cand = find_contour_vector_layer()
+            cnt_target = prev_cnt if (prev_cnt and self.combo_contour_layer.findData(prev_cnt) >= 0) else (cnt_cand.id() if cnt_cand else None)
+            if cnt_target:
+                idx = self.combo_contour_layer.findData(cnt_target)
+                if idx >= 0:
+                    self.combo_contour_layer.setCurrentIndex(idx)
 
-        self.combo_contour_layer.blockSignals(False)
-        self._update_contour_fields()
+            self.combo_contour_layer.blockSignals(False)
+            self._update_contour_fields()
 
-        self.combo_bldg_layer.blockSignals(True)
-        self.combo_bldg_layer.clear()
-        self.combo_bldg_layer.addItem(tr_text("item_none_bldg", lang), None)
-        polys = [
-            lyr for lyr in proj.mapLayers().values()
-            if isinstance(lyr, QgsVectorLayer) and lyr.isValid() and lyr.geometryType() == QgsWkbTypes.GeometryType.PolygonGeometry
-        ]
-        for pl in polys:
-            self.combo_bldg_layer.addItem(pl.name(), pl.id())
+            self.combo_bldg_layer.blockSignals(True)
+            self.combo_bldg_layer.clear()
+            self.combo_bldg_layer.addItem(tr_text("item_none_bldg", lang), None)
+            polys = [
+                lyr for lyr in proj.mapLayers().values()
+                if isinstance(lyr, QgsVectorLayer) and lyr.isValid() and lyr.geometryType() == QgsWkbTypes.GeometryType.PolygonGeometry
+            ]
+            for pl in polys:
+                self.combo_bldg_layer.addItem(pl.name(), pl.id())
 
-        bldg_cand = find_building_polygon_layer()
-        if bldg_cand:
-            idx = self.combo_bldg_layer.findData(bldg_cand.id())
-            if idx >= 0:
-                self.combo_bldg_layer.setCurrentIndex(idx)
+            bldg_cand = find_building_polygon_layer()
+            bldg_target = prev_bldg if (prev_bldg and self.combo_bldg_layer.findData(prev_bldg) >= 0) else (bldg_cand.id() if bldg_cand else None)
+            if bldg_target:
+                idx = self.combo_bldg_layer.findData(bldg_target)
+                if idx >= 0:
+                    self.combo_bldg_layer.setCurrentIndex(idx)
 
-        self.combo_bldg_layer.blockSignals(False)
-        self._update_bldg_fields()
+            self.combo_bldg_layer.blockSignals(False)
+            self._update_bldg_fields()
 
-        self.combo_road_layer.blockSignals(True)
-        self.combo_road_layer.clear()
-        self.combo_road_layer.addItem(tr_text("item_none_road", lang), None)
-        for rl in lines:
-            self.combo_road_layer.addItem(rl.name(), rl.id())
+            self.combo_road_layer.blockSignals(True)
+            self.combo_road_layer.clear()
+            self.combo_road_layer.addItem(tr_text("item_none_road", lang), None)
+            for rl in lines:
+                self.combo_road_layer.addItem(rl.name(), rl.id())
 
-        road_cand = find_road_layer()
-        if road_cand:
-            idx = self.combo_road_layer.findData(road_cand.id())
-            if idx >= 0:
-                self.combo_road_layer.setCurrentIndex(idx)
+            road_cand = find_road_layer()
+            road_target = prev_road if (prev_road and self.combo_road_layer.findData(prev_road) >= 0) else (road_cand.id() if road_cand else None)
+            if road_target:
+                idx = self.combo_road_layer.findData(road_target)
+                if idx >= 0:
+                    self.combo_road_layer.setCurrentIndex(idx)
 
-        self.combo_road_layer.blockSignals(False)
-        self._on_topography_mode_changed(self.combo_topo_mode.currentIndex())
+            self.combo_road_layer.blockSignals(False)
+
+            # Auto-switch mode to Contours when no DEM layer exists but contour lines are loaded
+            has_dem = any(self.combo_dem_layer.itemData(i) is not None for i in range(self.combo_dem_layer.count()))
+            has_slope = any(self.combo_slope_layer.itemData(i) is not None for i in range(self.combo_slope_layer.count()))
+            has_cnt = any(self.combo_contour_layer.itemData(i) is not None for i in range(self.combo_contour_layer.count()))
+            self.combo_topo_mode.blockSignals(True)
+            if not has_dem and has_cnt and prev_mode != "preset":
+                cnt_idx = self.combo_topo_mode.findData("contours")
+                if cnt_idx >= 0:
+                    self.combo_topo_mode.setCurrentIndex(cnt_idx)
+            elif has_dem and has_slope and prev_mode in (None, "dem"):
+                ds_idx = self.combo_topo_mode.findData("dem_slope")
+                if ds_idx >= 0:
+                    self.combo_topo_mode.setCurrentIndex(ds_idx)
+            elif not has_dem and not has_cnt and prev_mode in (None, "dem", "dem_slope", "contours"):
+                # Keep user visibility clean when only preset exists
+                pass
+            self.combo_topo_mode.blockSignals(False)
+
+            self._on_topography_mode_changed(self.combo_topo_mode.currentIndex())
+        finally:
+            self._updating_ui = prev_updating
 
     def _on_mini_look_changed(self, _idx):
         if self._updating_ui:
@@ -2029,6 +2091,21 @@ class UrbanCrossSectionDialog(QDialog):
         self.spin_look_depth.setEnabled(mode != "cut_only")
         if self.map_tool_section is not None:
             self.map_tool_section.set_look_options(mode, depth)
+        self._on_profile_param_changed()
+
+    def _on_contour_layer_changed(self, *_args):
+        self._update_contour_fields()
+        self._on_profile_param_changed()
+
+    def _on_bldg_layer_changed(self, *_args):
+        self._update_bldg_fields()
+        self._on_profile_param_changed()
+
+    def _on_profile_param_changed(self, *_args):
+        if self._updating_ui:
+            return
+        if getattr(self, "last_pt_a", None) is not None and getattr(self, "last_pt_b", None) is not None:
+            self._on_refresh_profile_from_layers(silent=True)
 
     def _on_topography_mode_changed(self, idx):
         lang = get_language()
@@ -2067,18 +2144,25 @@ class UrbanCrossSectionDialog(QDialog):
             self.combo_contour_layer.setVisible(is_contour)
             self.combo_contour_layer.setEnabled(is_contour)
 
+        self._on_profile_param_changed()
+
     def _update_contour_fields(self):
         self.combo_contour_field.blockSignals(True)
+        prev_field = self.combo_contour_field.currentData()
         self.combo_contour_field.clear()
         layer_id = self.combo_contour_layer.currentData()
         if layer_id:
             layer = QgsProject.instance().mapLayer(layer_id)
             if layer and isinstance(layer, QgsVectorLayer) and layer.isValid():
+                lang = normalize_lang(get_language())
                 for fn in [f.name() for f in layer.fields()]:
                     self.combo_contour_field.addItem(fn, fn)
+                if QgsWkbTypes.hasZ(layer.wkbType()):
+                    self.combo_contour_field.addItem(tr_text("item_geom_z", lang), GEOM_Z_FIELD)
                 best_field = detect_elevation_field(layer)
-                if best_field:
-                    idx = self.combo_contour_field.findText(best_field)
+                target_field = prev_field if (prev_field and self.combo_contour_field.findData(prev_field) >= 0) else best_field
+                if target_field:
+                    idx = self.combo_contour_field.findData(target_field)
                     if idx >= 0:
                         self.combo_contour_field.setCurrentIndex(idx)
         self.combo_contour_field.blockSignals(False)
@@ -2116,6 +2200,9 @@ class UrbanCrossSectionDialog(QDialog):
                 idx = self.combo_dem_layer.findData(layer.id())
                 if idx >= 0:
                     self.combo_dem_layer.setCurrentIndex(idx)
+                m_idx = self.combo_topo_mode.findData("dem")
+                if m_idx >= 0:
+                    self.combo_topo_mode.setCurrentIndex(m_idx)
             else:
                 QMessageBox.warning(self, tr_text("msg_error", lang), f"Could not load raster: {fn}")
 
@@ -2136,6 +2223,9 @@ class UrbanCrossSectionDialog(QDialog):
                 idx = self.combo_slope_layer.findData(layer.id())
                 if idx >= 0:
                     self.combo_slope_layer.setCurrentIndex(idx)
+                m_idx = self.combo_topo_mode.findData("dem_slope")
+                if m_idx >= 0:
+                    self.combo_topo_mode.setCurrentIndex(m_idx)
             else:
                 QMessageBox.warning(self, tr_text("msg_error", lang), f"Could not load raster: {fn}")
 
@@ -2156,6 +2246,9 @@ class UrbanCrossSectionDialog(QDialog):
                 idx = self.combo_contour_layer.findData(layer.id())
                 if idx >= 0:
                     self.combo_contour_layer.setCurrentIndex(idx)
+                m_idx = self.combo_topo_mode.findData("contours")
+                if m_idx >= 0:
+                    self.combo_topo_mode.setCurrentIndex(m_idx)
             else:
                 QMessageBox.warning(self, tr_text("msg_error", lang), f"Could not load vector: {fn}")
 
@@ -2236,7 +2329,12 @@ class UrbanCrossSectionDialog(QDialog):
                 )
             )
 
-    def _sample_active_topography(self, pt_a: QgsPointXY, pt_b: QgsPointXY) -> UrbanProfile:
+    def _sample_active_topography(
+        self,
+        pt_a: Optional[QgsPointXY] = None,
+        pt_b: Optional[QgsPointXY] = None,
+        points: Optional[list] = None,
+    ) -> UrbanProfile:
         lang = get_language()
         mode = self.combo_topo_mode.currentData() or "dem"
         step_m = self.spin_step_m.value()
@@ -2246,9 +2344,13 @@ class UrbanCrossSectionDialog(QDialog):
         proj = QgsProject.instance()
 
         dem_layer = proj.mapLayer(self.combo_dem_layer.currentData()) if self.combo_dem_layer.currentData() else None
-        slope_layer = proj.mapLayer(self.combo_slope_layer.currentData()) if self.combo_slope_layer.currentData() else None
+        slope_layer = (
+            proj.mapLayer(self.combo_slope_layer.currentData())
+            if (mode == "dem_slope" and self.combo_slope_layer.currentData())
+            else None
+        )
         contour_layer = proj.mapLayer(self.combo_contour_layer.currentData()) if self.combo_contour_layer.currentData() else None
-        contour_field = self.combo_contour_field.currentData() or "kot"
+        contour_field = self.combo_contour_field.currentData()
         bldg_layer = proj.mapLayer(self.combo_bldg_layer.currentData()) if self.combo_bldg_layer.currentData() else None
         bldg_field = self.combo_bldg_field.currentData()
         road_layer = proj.mapLayer(self.combo_road_layer.currentData()) if self.combo_road_layer.currentData() else None
@@ -2257,9 +2359,12 @@ class UrbanCrossSectionDialog(QDialog):
         look_depth = self.spin_look_depth.value()
         include_trees = self.chk_profile_trees.isChecked()
 
-        return sample_profile_between_points(
-            pt_a=pt_a,
-            pt_b=pt_b,
+        pts = list(points) if points else ([pt_a, pt_b] if (pt_a and pt_b) else [])
+        if not pts:
+            pts = [QgsPointXY(0.0, 0.0), QgsPointXY(700.0, 0.0)]
+
+        return sample_profile_from_polyline(
+            points=pts,
             title=title,
             source_mode=mode,
             step_meters=step_m,
@@ -2278,55 +2383,97 @@ class UrbanCrossSectionDialog(QDialog):
             language=lang,
         )
 
-    def _on_refresh_profile_from_layers(self):
+    def _on_refresh_profile_from_layers(self, *_args, silent: bool = False):
         lang = get_language()
-        pt_a = self.last_pt_a
-        pt_b = self.last_pt_b
+        if getattr(self, "last_points", None) and len(self.last_points) >= 2:
+            sampled = self._sample_active_topography(points=self.last_points)
+        else:
+            pt_a = self.last_pt_a
+            pt_b = self.last_pt_b
 
-        if pt_a is None or pt_b is None:
-            ref_layer = None
-            dem_id = self.combo_dem_layer.currentData()
-            if dem_id:
-                ref_layer = QgsProject.instance().mapLayer(dem_id)
-            if not ref_layer:
+            if pt_a is None or pt_b is None:
+                proj = QgsProject.instance()
+                mode = self.combo_topo_mode.currentData() or "auto"
+                dem_id = self.combo_dem_layer.currentData()
                 cnt_id = self.combo_contour_layer.currentData()
-                if cnt_id:
-                    ref_layer = QgsProject.instance().mapLayer(cnt_id)
+                bldg_id = self.combo_bldg_layer.currentData()
+                road_id = self.combo_road_layer.currentData()
 
-            if ref_layer and ref_layer.isValid():
-                ext = ref_layer.extent()
-                cx = (ext.xMinimum() + ext.xMaximum()) / 2.0
-                cy = (ext.yMinimum() + ext.yMaximum()) / 2.0
-                pt_a = QgsPointXY(cx - 350.0, cy)
-                pt_b = QgsPointXY(cx + 350.0, cy)
-                self.last_pt_a = pt_a
-                self.last_pt_b = pt_b
-            else:
-                pt_a = QgsPointXY(0.0, 0.0)
-                pt_b = QgsPointXY(700.0, 0.0)
+                cand_ids = (
+                    [cnt_id, dem_id, bldg_id, road_id]
+                    if mode == "contours"
+                    else [dem_id, cnt_id, bldg_id, road_id]
+                )
+                ref_layer = None
+                for lid in cand_ids:
+                    if lid:
+                        lyr = proj.mapLayer(lid)
+                        if lyr and lyr.isValid() and not lyr.extent().isEmpty():
+                            ref_layer = lyr
+                            break
 
-        sampled = self._sample_active_topography(pt_a, pt_b)
+                if ref_layer is not None:
+                    ext = ref_layer.extent()
+                    proj_crs = proj.crs()
+                    lyr_crs = ref_layer.crs()
+                    if proj_crs.isValid() and lyr_crs.isValid() and lyr_crs != proj_crs:
+                        ct_ref = QgsCoordinateTransform(lyr_crs, proj_crs, proj)
+                        c_lyr = QgsPointXY((ext.xMinimum() + ext.xMaximum()) / 2.0, (ext.yMinimum() + ext.yMaximum()) / 2.0)
+                        c_proj = ct_ref.transform(c_lyr)
+                        p_left = ct_ref.transform(QgsPointXY(ext.xMinimum(), ext.yMinimum() + ext.height() * 0.5))
+                        p_right = ct_ref.transform(QgsPointXY(ext.xMaximum(), ext.yMinimum() + ext.height() * 0.5))
+                        ext_proj_span = math.hypot(p_right.x() - p_left.x(), p_right.y() - p_left.y())
+                    else:
+                        c_proj = QgsPointXY((ext.xMinimum() + ext.xMaximum()) / 2.0, (ext.yMinimum() + ext.yMaximum()) / 2.0)
+                        ext_proj_span = ext.width()
+
+                    # Build exact +/-350m metric span around layer center in project CRS
+                    cx, cy = c_proj.x(), c_proj.y()
+                    half_span = 350.0
+                    if proj_crs.isValid() and proj_crs.isGeographic():
+                        lat_rad = math.radians(max(-80.0, min(80.0, cy)))
+                        m_per_deg_lon = max(1000.0, 111320.0 * math.cos(lat_rad))
+                        half_deg = min(half_span / m_per_deg_lon, max(1e-5, ext_proj_span * 0.3))
+                        pt_a = QgsPointXY(cx - half_deg, cy)
+                        pt_b = QgsPointXY(cx + half_deg, cy)
+                    else:
+                        scale_est = 1.0
+                        if proj_crs.isValid() and (proj_crs.authid() or "").upper() == "EPSG:3857":
+                            scale_est = math.cosh(max(-20.0, min(20.0, cy / 6378137.0)))
+                        half_u = min(half_span * scale_est, max(5.0, ext_proj_span * 0.3))
+                        pt_a = QgsPointXY(cx - half_u, cy)
+                        pt_b = QgsPointXY(cx + half_u, cy)
+                    self.last_pt_a = pt_a
+                    self.last_pt_b = pt_b
+                    self.last_points = [pt_a, pt_b]
+                else:
+                    pt_a = QgsPointXY(0.0, 0.0)
+                    pt_b = QgsPointXY(700.0, 0.0)
+                    self.last_points = [pt_a, pt_b]
+
+            sampled = self._sample_active_topography(pt_a, pt_b)
         self.master_profile = sampled
         self.current_profile = sampled
         self._sync_ui_from_profile()
-        stats = sampled.get_statistics()
-        cut_cnt = stats.get("cut_building_count", len(sampled.buildings))
-        sil_cnt = stats.get("silhouette_building_count", 0)
-        QMessageBox.information(
-            self,
-            tr_text("msg_prof_updated_title", lang),
-            tr_text(
-                "msg_prof_updated",
-                lang,
-                src=sampled.source_layer_name,
-                len=sampled.total_length,
-                min_z=sampled.min_elevation,
-                max_z=sampled.max_elevation,
-                tot=len(sampled.buildings),
-                cut=cut_cnt,
-                sil=sil_cnt,
-            ),
-        )
+        if not silent:
+            stats = sampled.get_statistics()
+            cut_cnt = stats.get("cut_building_count", len(sampled.buildings))
+            sil_cnt = stats.get("silhouette_building_count", 0)
+            QMessageBox.information(
+                self,
+                tr_text("msg_prof_updated_title", lang),
+                tr_text(
+                    "msg_prof_updated",
+                    lang,
+                    src=sampled.source_layer_name,
+                    len=sampled.total_length,
+                    min_z=sampled.min_elevation,
+                    max_z=sampled.max_elevation,
+                    tot=len(sampled.buildings),
+                    cut=cut_cnt,
+                    sil=sil_cnt,
+                ),
+            )
 
     def _on_profile_preset_changed(self, idx):
         if self._updating_ui:
@@ -2449,7 +2596,16 @@ class UrbanCrossSectionDialog(QDialog):
         self.toggle_collapse(False)
 
     def _on_map_point_a_picked(self, pt_a):
-        self.lbl_mini_status.setText(tr_text("mini_pick_b", get_language(), x=pt_a.x(), y=pt_a.y()))
+        self.lbl_mini_status.setText(
+            tr_text("mini_pick_polyline", get_language(), lbl="A", x=pt_a.x(), y=pt_a.y(), next_lbl="B")
+        )
+
+    def _on_map_vertex_picked(self, count, pt):
+        lbl_cur = chr(65 + count - 1) if count <= 26 else f"P{count}"
+        lbl_next = chr(65 + count) if count < 26 else f"P{count + 1}"
+        self.lbl_mini_status.setText(
+            tr_text("mini_pick_polyline", get_language(), lbl=lbl_cur, x=pt.x(), y=pt.y(), next_lbl=lbl_next)
+        )
 
     def _on_start_map_section_tool(self):
         lang = get_language()
@@ -2465,8 +2621,10 @@ class UrbanCrossSectionDialog(QDialog):
             look_mode=look_mode,
             look_depth=look_depth,
         )
+        self.map_tool_section.polylineCompleted.connect(self._on_map_polyline_completed)
         self.map_tool_section.sectionLineCompleted.connect(self._on_map_section_completed)
         self.map_tool_section.firstPointPicked.connect(self._on_map_point_a_picked)
+        self.map_tool_section.vertexPicked.connect(self._on_map_vertex_picked)
         canvas.setMapTool(self.map_tool_section)
 
         self.toggle_collapse(True)
@@ -2474,12 +2632,13 @@ class UrbanCrossSectionDialog(QDialog):
         if self.iface.messageBar():
             self.iface.messageBar().pushInfo("urban_cross_section", tr_text("msg_pick_bar", lang))
 
-    def _on_map_section_completed(self, pt_a: QgsPointXY, pt_b: QgsPointXY):
+    def _on_map_polyline_completed(self, points: list):
         lang = get_language()
         self.lbl_mini_status.setText(tr_text("mini_calculating", lang))
-        self.last_pt_a = pt_a
-        self.last_pt_b = pt_b
-        sampled_prof = self._sample_active_topography(pt_a, pt_b)
+        self.last_points = list(points)
+        self.last_pt_a = points[0]
+        self.last_pt_b = points[-1]
+        sampled_prof = self._sample_active_topography(points=points)
         self.master_profile = sampled_prof
         self.current_profile = sampled_prof
 
@@ -2492,21 +2651,50 @@ class UrbanCrossSectionDialog(QDialog):
         stats = sampled_prof.get_statistics()
         cut_cnt = stats.get("cut_building_count", len(sampled_prof.buildings))
         sil_cnt = stats.get("silhouette_building_count", 0)
-        QMessageBox.information(
-            self,
-            tr_text("msg_prof_created_title", lang),
-            tr_text(
-                "msg_prof_created",
-                lang,
-                len=sampled_prof.total_length,
-                src=sampled_prof.source_layer_name,
-                tot=len(sampled_prof.buildings),
-                cut=cut_cnt,
-                sil=sil_cnt,
-                look=sampled_prof.look_direction,
-                depth=sampled_prof.look_depth,
-            ),
-        )
+
+        n_pts = len(points)
+        if n_pts > 2:
+            letters = [chr(65 + k) if k < 26 else f"P{k + 1}" for k in range(n_pts)]
+            path_lbl = "-".join(letters)
+            QMessageBox.information(
+                self,
+                tr_text("msg_polyline_created_title", lang),
+                tr_text(
+                    "msg_polyline_created",
+                    lang,
+                    len=sampled_prof.total_length,
+                    path_lbl=path_lbl,
+                    n_pts=n_pts,
+                    src=sampled_prof.source_layer_name,
+                    tot=len(sampled_prof.buildings),
+                    cut=cut_cnt,
+                    sil=sil_cnt,
+                    look=sampled_prof.look_direction,
+                    depth=sampled_prof.look_depth,
+                ),
+            )
+        else:
+            QMessageBox.information(
+                self,
+                tr_text("msg_prof_created_title", lang),
+                tr_text(
+                    "msg_prof_created",
+                    lang,
+                    len=sampled_prof.total_length,
+                    src=sampled_prof.source_layer_name,
+                    tot=len(sampled_prof.buildings),
+                    cut=cut_cnt,
+                    sil=sil_cnt,
+                    look=sampled_prof.look_direction,
+                    depth=sampled_prof.look_depth,
+                ),
+            )
+
+    def _on_map_section_completed(self, pt_a: QgsPointXY, pt_b: QgsPointXY):
+        # Fallback if polylineCompleted wasn't caught
+        if getattr(self, "last_points", None) and len(self.last_points) > 2:
+            return
+        self._on_map_polyline_completed([pt_a, pt_b])
 
     def _on_add_profile_to_print_layout(self):
         lang = get_language()

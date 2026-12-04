@@ -10,6 +10,8 @@ from qgis.core import (
     QgsPointXY,
     QgsField,
     QgsWkbTypes,
+    QgsUnitTypes,
+    QgsCoordinateTransform,
     QgsCoordinateReferenceSystem,
     QgsPalLayerSettings,
     QgsVectorLayerSimpleLabeling,
@@ -21,14 +23,43 @@ from qgis.PyQt.QtGui import QColor
 from ..core.i18n import get_language, normalize_lang
 
 
-def compute_perpendicular_line(geometry, right_of_way=15.0, fraction=0.5):
-    """Create a perpendicular cross-section line at a fraction along a (multi-)polyline."""
+def compute_perpendicular_line(geometry, right_of_way=15.0, fraction=0.5, source_crs=None):
+    """Create a perpendicular cross-section line (right_of_way in true meters) along a (multi-)polyline."""
     if not geometry or geometry.isEmpty():
         return None
 
-    target_geom = geometry
-    if geometry.isMultipart():
-        parts = [g for g in geometry.asGeometryCollection() if g and not g.isEmpty() and g.length() > 0.001]
+    proj = QgsProject.instance()
+    src_crs = source_crs if (source_crs and source_crs.isValid()) else proj.crs()
+    need_metric = (
+        src_crs.isValid()
+        and (
+            src_crs.isGeographic()
+            or src_crs.mapUnits() != QgsUnitTypes.DistanceUnit.DistanceMeters
+            or src_crs.authid() in ("EPSG:3857", "EPSG:900913")
+        )
+    )
+    xform_to_m = None
+    xform_from_m = None
+    work_geom = QgsGeometry(geometry)
+    if need_metric:
+        wgs84 = QgsCoordinateReferenceSystem("EPSG:4326")
+        pt_mid_src = geometry.centroid().asPoint()
+        if src_crs != wgs84:
+            pt_wgs = QgsCoordinateTransform(src_crs, wgs84, proj).transform(pt_mid_src)
+        else:
+            pt_wgs = pt_mid_src
+        metric_crs = QgsCoordinateReferenceSystem.fromProj(
+            f"+proj=tmerc +lat_0={pt_wgs.y():.6f} +lon_0={pt_wgs.x():.6f} "
+            f"+k=1 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs"
+        )
+        if metric_crs.isValid():
+            xform_to_m = QgsCoordinateTransform(src_crs, metric_crs, proj)
+            xform_from_m = QgsCoordinateTransform(metric_crs, src_crs, proj)
+            work_geom.transform(xform_to_m)
+
+    target_geom = work_geom
+    if work_geom.isMultipart():
+        parts = [g for g in work_geom.asGeometryCollection() if g and not g.isEmpty() and g.length() > 0.001]
         if not parts:
             return None
         target_geom = max(parts, key=lambda g: g.length())
@@ -68,7 +99,10 @@ def compute_perpendicular_line(geometry, right_of_way=15.0, fraction=0.5):
     p1 = QgsPointXY(px - nx * half_w, py - ny * half_w)
     p2 = QgsPointXY(px + nx * half_w, py + ny * half_w)
 
-    return QgsGeometry.fromPolylineXY([p1, p2])
+    out_geom = QgsGeometry.fromPolylineXY([p1, p2])
+    if xform_from_m is not None:
+        out_geom.transform(xform_from_m)
+    return out_geom
 
 
 def get_or_create_cross_section_layer(project=None, crs=None):
@@ -119,13 +153,18 @@ def get_or_create_cross_section_layer(project=None, crs=None):
     return mem_layer
 
 
-def add_cross_section_to_map(road_geometry, right_of_way=15.0, label="A - A'", road_name="Road", project=None):
+def add_cross_section_to_map(road_geometry, right_of_way=15.0, label="A - A'", road_name="Road", project=None, source_crs=None):
     """Create a perpendicular cross-section line feature and add it to the project."""
-    geom = compute_perpendicular_line(road_geometry, right_of_way=right_of_way)
+    geom = compute_perpendicular_line(road_geometry, right_of_way=right_of_way, source_crs=source_crs)
     if not geom:
         return None
 
-    layer = get_or_create_cross_section_layer(project=project)
+    prj = project or QgsProject.instance()
+    layer = get_or_create_cross_section_layer(project=prj, crs=source_crs)
+    src_crs = source_crs if (source_crs and source_crs.isValid()) else prj.crs()
+    if src_crs.isValid() and layer.crs().isValid() and src_crs != layer.crs():
+        geom = QgsGeometry(geom)
+        geom.transform(QgsCoordinateTransform(src_crs, layer.crs(), prj))
     dp = layer.dataProvider()
 
     is_tr = (normalize_lang(get_language()) == "tr")
